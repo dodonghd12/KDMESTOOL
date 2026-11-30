@@ -161,6 +161,11 @@
                     doc.body.classList.remove('app-loading-state');
                 }
                 frame.contentWindow?.postMessage({ type: 'SPA_ALL_PAGES_LOADED' }, '*');
+                if (frame.classList.contains('active')) {
+                    try {
+                        frame.contentWindow?.focus();
+                    } catch (_focusErr) { /* ignore iframe focus error */ }
+                }
             } catch (e) { /* ignore cross-origin or unready iframe */ }
         };
 
@@ -176,11 +181,99 @@
         });
     }
 
+    function getActiveOcrContext() {
+        const activeFrame = document.querySelector('.spa-view-frame.active');
+        if (!activeFrame) return null;
+        try {
+            const win = activeFrame.contentWindow;
+            const doc = activeFrame.contentDocument || win?.document;
+            const dz = doc?.getElementById('ocrDropzone');
+            if (dz && typeof win?.processOcrImageFile === 'function') {
+                return { win, dz };
+            }
+        } catch (_err) {
+            /* ignore cross-origin or unready iframe */
+        }
+        return null;
+    }
+
+    function initSpaOcrForwarding() {
+        document.addEventListener('paste', (e) => {
+            const ctx = getActiveOcrContext();
+            if (!ctx || ctx.dz.classList.contains('is-loading')) return;
+
+            const file = typeof window.extractOcrImageFile === 'function'
+                ? window.extractOcrImageFile(e.clipboardData || window.clipboardData)
+                : null;
+            if (file) {
+                e.preventDefault();
+                e.stopPropagation();
+                ctx.win.processOcrImageFile(file, null);
+            }
+        });
+
+        let shellDragDepth = 0;
+
+        document.addEventListener('dragenter', (e) => {
+            if (!window.dataTransferHasFiles?.(e.dataTransfer)) return;
+            const ctx = getActiveOcrContext();
+            if (!ctx) return;
+            e.preventDefault();
+            shellDragDepth += 1;
+            if (!ctx.dz.classList.contains('is-loading')) {
+                ctx.dz.classList.add('drag-over');
+            }
+        }, false);
+
+        document.addEventListener('dragover', (e) => {
+            if (!window.dataTransferHasFiles?.(e.dataTransfer)) return;
+            const ctx = getActiveOcrContext();
+            if (!ctx) return;
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+            if (!ctx.dz.classList.contains('is-loading')) {
+                ctx.dz.classList.add('drag-over');
+            }
+        }, false);
+
+        document.addEventListener('dragleave', (e) => {
+            if (!window.dataTransferHasFiles?.(e.dataTransfer)) return;
+            const ctx = getActiveOcrContext();
+            shellDragDepth = Math.max(0, shellDragDepth - 1);
+            if (shellDragDepth === 0 && ctx) {
+                ctx.dz.classList.remove('drag-over');
+            }
+        }, false);
+
+        window.addEventListener('dragend', () => {
+            shellDragDepth = 0;
+            const ctx = getActiveOcrContext();
+            if (ctx) ctx.dz.classList.remove('drag-over');
+        }, false);
+
+        document.addEventListener('drop', (e) => {
+            if (!window.dataTransferHasFiles?.(e.dataTransfer)) return;
+            const ctx = getActiveOcrContext();
+            if (!ctx) return;
+            e.preventDefault();
+            e.stopPropagation();
+            shellDragDepth = 0;
+            ctx.dz.classList.remove('drag-over');
+            if (ctx.dz.classList.contains('is-loading')) return;
+
+            const file = window.extractOcrImageFile?.(e.dataTransfer);
+            if (file) {
+                ctx.win.processOcrImageFile(file, null);
+            }
+        }, false);
+    }
+
     function initSpaNavigation() {
         const sidebar = document.getElementById('sidebar');
         if (!sidebar) return;
 
         initFrameThemeSync();
+        initSpaOcrForwarding();
 
         // Intercept all sidebar link clicks
         sidebar.addEventListener('click', (e) => {

@@ -9354,11 +9354,62 @@ async function getWorkOrderDetails(rowData = null) {
 // OCR IMAGE-TO-TEXT DROPZONE CONTROLLER (PAGE MAIN)
 // =========================================================================
 let lastOcrResultText = '';
+const OCR_IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp|gif|tiff?|jfif|svg)$/i;
+
+function isOcrImageFile(file) {
+    return Boolean(file && ((file.type && file.type.startsWith('image/')) || OCR_IMAGE_EXT_RE.test(file.name || '')));
+}
+
+function dataTransferHasFiles(dt) {
+    return Boolean(dt && ((dt.files && dt.files.length > 0) || (dt.types && Array.from(dt.types).includes('Files'))));
+}
+
+function extractOcrImageFile(dt) {
+    if (!dt) return null;
+
+    const items = dt.items;
+    if (items) {
+        for (let i = 0; i < items.length; i++) {
+            const item = items[i];
+            if ((item.type && item.type.startsWith('image/')) || item.kind === 'file') {
+                const file = typeof item.getAsFile === 'function' ? item.getAsFile() : null;
+                if (isOcrImageFile(file)) return file;
+            }
+        }
+    }
+
+    if (dt.files && dt.files.length > 0) {
+        for (let i = 0; i < dt.files.length; i++) {
+            if (isOcrImageFile(dt.files[i])) return dt.files[i];
+        }
+    }
+
+    if (typeof dt.getData === 'function') {
+        const html = dt.getData('text/html');
+        const match = html && html.match(/<img[^>]+src=["'](data:(image\/[a-zA-Z0-9.+-]+);base64,([^"']+))["']/i);
+        if (match) {
+            try {
+                const mime = match[2].toLowerCase();
+                const bin = atob(match[3].replace(/\s+/g, ''));
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                const ext = (mime.split('/')[1] || 'png').replace('+xml', '');
+                return new File([bytes], `pasted-image.${ext}`, { type: mime });
+            } catch (_decodeErr) {
+                /* ignore malformed data URI */
+            }
+        }
+    }
+
+    return null;
+}
 
 function initOcrDropzone() {
     const dropzone = document.getElementById('ocrDropzone');
     const fileInput = document.getElementById('ocrFileInput');
     if (!dropzone || !fileInput) return;
+    if (dropzone.dataset.ocrBound === '1') return;
+    dropzone.dataset.ocrBound = '1';
 
     // 1. Single Click (1 click): Mở trực tiếp hộp thoại chọn file ảnh từ folder máy tính
     dropzone.addEventListener('click', (e) => {
@@ -9375,28 +9426,7 @@ function initOcrDropzone() {
         if (!dropzoneEl || dropzoneEl.classList.contains('is-loading')) return;
 
         const clipboardData = e.clipboardData || window.clipboardData;
-        if (!clipboardData) return;
-
-        let imageFile = null;
-        const items = clipboardData.items;
-
-        if (items) {
-            for (let i = 0; i < items.length; i++) {
-                if (items[i].type && items[i].type.startsWith('image/')) {
-                    imageFile = items[i].getAsFile();
-                    break;
-                }
-            }
-        }
-
-        if (!imageFile && clipboardData.files && clipboardData.files.length > 0) {
-            for (let i = 0; i < clipboardData.files.length; i++) {
-                if (clipboardData.files[i].type.startsWith('image/')) {
-                    imageFile = clipboardData.files[i];
-                    break;
-                }
-            }
-        }
+        const imageFile = extractOcrImageFile(clipboardData);
 
         // Chỉ chặn sự kiện và xử lý khi clipboard thực sự có file hình ảnh
         if (imageFile) {
@@ -9413,32 +9443,6 @@ function initOcrDropzone() {
         }
     });
 
-    // Hỗ trợ kéo thả ảnh trực tiếp vào ô input #barcode
-    const barcodeInputEl = document.getElementById('barcode');
-    if (barcodeInputEl) {
-        ['dragenter', 'dragover'].forEach(eventName => {
-            barcodeInputEl.addEventListener(eventName, (e) => {
-                if (e.dataTransfer && e.dataTransfer.types && Array.from(e.dataTransfer.types).includes('Files')) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                }
-            });
-        });
-
-        barcodeInputEl.addEventListener('drop', async (e) => {
-            const dt = e.dataTransfer;
-            if (dt && dt.files && dt.files.length > 0) {
-                const file = dt.files[0];
-                const isImage = (file.type && file.type.startsWith('image/')) || /\.(png|jpe?g|webp|bmp|gif|tiff?|jfif|svg)$/i.test(file.name || '');
-                if (isImage) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    await processOcrImageFile(file, barcodeInputEl);
-                }
-            }
-        });
-    }
-
     // Hỗ trợ phím Enter / Space khi đang focus dropzone
     dropzone.addEventListener('keydown', (e) => {
         if ((e.key === 'Enter' || e.key === ' ') && !dropzone.classList.contains('is-preview') && !dropzone.classList.contains('is-loading')) {
@@ -9447,33 +9451,57 @@ function initOcrDropzone() {
         }
     });
 
-    // 3. Kéo thả file (Drag & Drop)
-    ['dragenter', 'dragover'].forEach(eventName => {
-        dropzone.addEventListener(eventName, (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (dropzone.classList.contains('is-loading')) return;
+    // 3. Page-wide Kéo thả file (Drag & Drop trên toàn bộ trang)
+    let ocrDragDepth = 0;
+
+    document.addEventListener('dragenter', (e) => {
+        if (!dataTransferHasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        ocrDragDepth += 1;
+        if (!dropzone.classList.contains('is-loading')) {
             dropzone.classList.add('drag-over');
-        }, false);
-    });
+        }
+    }, false);
 
-    ['dragleave', 'dragend'].forEach(eventName => {
-        dropzone.addEventListener(eventName, (e) => {
-            e.preventDefault();
-            e.stopPropagation();
+    document.addEventListener('dragover', (e) => {
+        if (!dataTransferHasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+        if (!dropzone.classList.contains('is-loading')) {
+            dropzone.classList.add('drag-over');
+        }
+    }, false);
+
+    document.addEventListener('dragleave', (e) => {
+        if (!dataTransferHasFiles(e.dataTransfer)) return;
+        ocrDragDepth = Math.max(0, ocrDragDepth - 1);
+        if (ocrDragDepth === 0) {
             dropzone.classList.remove('drag-over');
-        }, false);
-    });
+        }
+    }, false);
 
-    dropzone.addEventListener('drop', async (e) => {
+    window.addEventListener('dragend', () => {
+        ocrDragDepth = 0;
+        dropzone.classList.remove('drag-over');
+    }, false);
+
+    document.addEventListener('drop', async (e) => {
+        if (!dataTransferHasFiles(e.dataTransfer)) return;
         e.preventDefault();
         e.stopPropagation();
+        ocrDragDepth = 0;
         dropzone.classList.remove('drag-over');
+        if (dropzone.classList.contains('is-loading')) return;
 
-        const dt = e.dataTransfer;
-        if (dt && dt.files && dt.files.length > 0) {
-            const file = dt.files[0];
-            await processOcrImageFile(file);
+        const imageFile = extractOcrImageFile(e.dataTransfer);
+        const barcodeInputEl = document.getElementById('barcode');
+        const droppedOnBarcode = Boolean(barcodeInputEl && e.target && e.target.closest && e.target.closest('#barcode'));
+        const droppedOnZone = Boolean(e.target && e.target.closest && e.target.closest('#ocrDropzone'));
+
+        if (imageFile) {
+            await processOcrImageFile(imageFile, droppedOnBarcode ? barcodeInputEl : null);
+        } else if (droppedOnZone && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            await processOcrImageFile(e.dataTransfer.files[0]);
         }
     }, false);
 
@@ -9507,11 +9535,10 @@ function handleOcrFileSelected(event) {
 
 async function processOcrImageFile(file, targetInput = null) {
     const dropzone = document.getElementById('ocrDropzone');
-    if (!dropzone || !file) return;
+    if (!dropzone || !file || dropzone.classList.contains('is-loading')) return;
 
     // Kiểm tra định dạng file ảnh
-    const isImage = (file.type && file.type.startsWith('image/')) || /\.(png|jpe?g|webp|bmp|gif|tiff?|jfif|svg)$/i.test(file.name || '');
-    if (!isImage) {
+    if (!isOcrImageFile(file)) {
         Toast.error('Lỗi định dạng', 'Chỉ chấp nhận file hình ảnh (PNG, JPG, WEBP, BMP, v.v.)');
         resetOcrDropzone();
         return;
@@ -9864,6 +9891,9 @@ window.handleOcrFileSelected = handleOcrFileSelected;
 window.resetOcrDropzone = resetOcrDropzone;
 window.initOcrDropzone = initOcrDropzone;
 window.copyOcrResultToClipboard = copyOcrResultToClipboard;
+window.processOcrImageFile = processOcrImageFile;
+window.extractOcrImageFile = extractOcrImageFile;
+window.dataTransferHasFiles = dataTransferHasFiles;
 
 // ==============================================================================
 // ACCESSIBLE HOLD-TO-CONFIRM BUTTON CONTROLLER (3000ms)
