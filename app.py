@@ -1019,7 +1019,7 @@ def fetch_mes_api_with_retry(method, url, **kwargs):
 
 
 # --- Core Application Constants & Helpers ---
-APP_VERSION = "2.4.73"
+APP_VERSION = "2.4.74"
 _SERVER_BOOT_TIME = int(time.time())
 
 def get_asset_version():
@@ -10291,15 +10291,15 @@ def api_update_kd_accounts():
 
 # ==============================================================================
 # 🔮 BYPASS - MES REMOTE TOGGLE & AUDIT LOG CONTROLLER
-# Hỗ trợ đa máy chủ: 198.1.10.8 và 198.1.10.85
+# Hỗ trợ đa máy chủ: 198.1.10.237 và 198.1.10.85
 # ==============================================================================
 BYPASS_SERVERS = {
-    "198.1.10.8": {
-        "host": "198.1.10.8",
+    "198.1.10.237": {
+        "host": "198.1.10.237",
         "port": 22,
         "user": "root",
         "pass": "123",
-        "hostkey": "SHA256:AEDoTrINFBrEORA6fnbAqmG0m5hHiTRI0HkjODBUtsc",
+        "hostkey": "",
         "service_dir": "/srv/go/service/mes",
         "compose_file": "/srv/go/service/mes/docker-compose.yml",
         "restart_cmd": "cd /srv/go/service/mes && ./restart",
@@ -10315,12 +10315,13 @@ BYPASS_SERVERS = {
         "restart_cmd": "cd /srv/go/service/mes && ./restart",
     }
 }
-DEFAULT_BYPASS_SERVER = "198.1.10.85"
+DEFAULT_BYPASS_SERVER = "198.1.10.237"
 BYPASS_SSH_HOST = DEFAULT_BYPASS_SERVER
+DEFAULT_PRINTER_SETUP_SERVER = "198.1.10.85"
 BYPASS_LOG_FILE_PATH = r"\\198.1.10.2\Vitinh\Thu\QUAN TRONG KHONG XOA\log_avada_kedavra.txt"
 
 def normalize_bypass_server(server_ip: str = None) -> str:
-    """Chuẩn hóa địa chỉ máy chủ đích (hỗ trợ '198.1.10.8' và '198.1.10.85')."""
+    """Chuẩn hóa địa chỉ máy chủ đích (hỗ trợ '198.1.10.237' và '198.1.10.85')."""
     if not server_ip:
         return DEFAULT_BYPASS_SERVER
     s = str(server_ip).strip()
@@ -10328,8 +10329,8 @@ def normalize_bypass_server(server_ip: str = None) -> str:
         return s
     if s.endswith('.85') or s == '85' or s == '10.85':
         return '198.1.10.85'
-    if s.endswith('.8') or s == '8' or s == '10.8':
-        return '198.1.10.8'
+    if s.endswith('.237') or s == '237' or s == '10.237':
+        return '198.1.10.237'
     return DEFAULT_BYPASS_SERVER
 
 def get_bypass_server_config(server_ip: str = None) -> dict:
@@ -10357,9 +10358,6 @@ def run_bypass_ssh_cmd(cmd_str: str, server_ip: str = None, timeout: int = 40):
     target_user = cfg["user"]
     target_pass = cfg["pass"]
     target_hostkey = cfg["hostkey"]
-
-    if target_host == "198.1.10.8" or server_ip == "198.1.10.8":
-        timeout = min(timeout, 3)
 
     try:
         import paramiko
@@ -10391,12 +10389,15 @@ def run_bypass_ssh_cmd(cmd_str: str, server_ip: str = None, timeout: int = 40):
                 "-batch",
                 "-noagent",
                 "-noshare",
-                "-hostkey", target_hostkey,
+            ]
+            if target_hostkey:
+                args.extend(["-hostkey", target_hostkey])
+            args.extend([
                 "-l", target_user,
                 "-pw", target_pass,
                 target_host,
                 cmd_str
-            ]
+            ])
             proc = subprocess.run(args, capture_output=True, text=True, encoding='utf-8', errors='ignore', timeout=timeout)
             if proc.returncode != 0 and not proc.stdout:
                 raise Exception(proc.stderr.strip() or f"Lỗi thực thi lệnh SSH tới {target_host} (Exit code {proc.returncode})")
@@ -10411,9 +10412,6 @@ def run_bypass_ssh_write(content_str: str, remote_path: str, server_ip: str = No
     target_user = cfg["user"]
     target_pass = cfg["pass"]
     target_hostkey = cfg["hostkey"]
-
-    if target_host == "198.1.10.8" or server_ip == "198.1.10.8":
-        timeout = min(timeout, 3)
 
     try:
         import paramiko
@@ -10446,12 +10444,15 @@ def run_bypass_ssh_write(content_str: str, remote_path: str, server_ip: str = No
                 "-batch",
                 "-noagent",
                 "-noshare",
-                "-hostkey", target_hostkey,
+            ]
+            if target_hostkey:
+                args.extend(["-hostkey", target_hostkey])
+            args.extend([
                 "-l", target_user,
                 "-pw", target_pass,
                 target_host,
                 f'cat > "{remote_path}"'
-            ]
+            ])
             proc = subprocess.run(args, input=content_str, capture_output=True, text=True, encoding='utf-8', errors='ignore', timeout=timeout)
             if proc.returncode != 0:
                 raise Exception(proc.stderr.strip() or f"Lỗi ghi file qua SSH tới {target_host} (Exit code {proc.returncode})")
@@ -10530,11 +10531,11 @@ def read_bypass_logs(limit: int = 1000):
     return logs
 
 def check_remote_bypass_status(server_ip: str = None):
-    """Kiểm tra trạng thái máy chủ chỉ định (198.1.10.8 hoặc 198.1.10.85), file compose và container mes."""
+    """Kiểm tra trạng thái máy chủ chỉ định (198.1.10.237 hoặc 198.1.10.85), file compose và container mes."""
     cfg = get_bypass_server_config(server_ip)
     target_host = cfg["host"]
     compose_file = cfg["compose_file"]
-    cmd_timeout = 3 if (target_host == "198.1.10.8" or server_ip == "198.1.10.8") else 8
+    cmd_timeout = 8
 
     try:
         # 1. Đọc file docker-compose.yml
@@ -10723,7 +10724,7 @@ def toggle_remote_bypass(target_action: str, client_ip: str, server_ip: str = No
 
 @app.route('/api/bypass/compose-content', methods=['GET'])
 def api_bypass_compose_content():
-    """Lấy nội dung file docker-compose.yml của máy chủ chỉ định (198.1.10.85 hoặc 198.1.10.8)."""
+    """Lấy nội dung file docker-compose.yml của máy chủ chỉ định (198.1.10.237 hoặc 198.1.10.85)."""
     try:
         server_ip = request.args.get('server', DEFAULT_BYPASS_SERVER)
         cfg = get_bypass_server_config(server_ip)
@@ -10853,7 +10854,7 @@ def fetch_remote_printers_manager(folder: str, server_ip: str = None) -> dict:
             'message': f'Thư mục không hợp lệ: {clean_folder}. Các mục hợp lệ: {", ".join(allowed_folders)}'
         }
 
-    target_server = normalize_bypass_server(server_ip or DEFAULT_BYPASS_SERVER)
+    target_server = normalize_bypass_server(server_ip or DEFAULT_PRINTER_SETUP_SERVER)
     base_printers_dir = f"/srv/go/service/mesage/KV2/{clean_folder}/assets/services/printers"
     yaml_path = f"{base_printers_dir}/printers-manager.yaml"
     cmd = (
@@ -10947,10 +10948,10 @@ def api_printer_setup_printers():
         if request.method == 'POST':
             data = request.get_json(silent=True) or {}
             folder = data.get('folder') or data.get('item')
-            server_ip = data.get('server', DEFAULT_BYPASS_SERVER)
+            server_ip = data.get('server', DEFAULT_PRINTER_SETUP_SERVER)
         else:
             folder = request.args.get('folder') or request.args.get('item')
-            server_ip = request.args.get('server', DEFAULT_BYPASS_SERVER)
+            server_ip = request.args.get('server', DEFAULT_PRINTER_SETUP_SERVER)
 
         if not folder:
             return jsonify({'success': False, 'message': 'Thiếu tham số thư mục máy in (folder/item)'}), 400
@@ -11101,7 +11102,7 @@ def save_remote_printers_manager(folder: str, updated_groups: list, server_ip: s
             'message': 'Dữ liệu cấu hình groups không hợp lệ (yêu cầu dạng mảng/list)'
         }
 
-    target_server = normalize_bypass_server(server_ip or DEFAULT_BYPASS_SERVER)
+    target_server = normalize_bypass_server(server_ip or DEFAULT_PRINTER_SETUP_SERVER)
     yaml_path = f"/srv/go/service/mesage/KV2/{clean_folder}/assets/services/printers/printers-manager.yaml"
 
     fetch_res = fetch_remote_printers_manager(clean_folder, server_ip=target_server)
@@ -11266,7 +11267,7 @@ def api_printer_setup_save_printers():
         data = request.get_json(silent=True) or {}
         folder = data.get('folder') or data.get('item')
         groups = data.get('groups')
-        server_ip = data.get('server', DEFAULT_BYPASS_SERVER)
+        server_ip = data.get('server', DEFAULT_PRINTER_SETUP_SERVER)
         client_ip = get_client_ip()
 
         if not folder:

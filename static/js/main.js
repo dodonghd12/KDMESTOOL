@@ -1566,12 +1566,12 @@ try {
 
 /**
  * Shared Global Bypass Server Status Cache & Single-Flight Request Deduplicator
- * @param {string} serverIp - '198.1.10.8' hoặc '198.1.10.85'
+ * @param {string} serverIp - '198.1.10.237' hoặc '198.1.10.85'
  * @param {boolean} forceRefresh - Bỏ qua cache và gửi request mới
  * @param {number} ttlMs - Thời gian sống của cache (mặc định 60,000ms = 60s)
  */
 async function getBypassServerStatus(serverIp, forceRefresh = false, ttlMs = 60000) {
-    const sIp = String(serverIp || '198.1.10.85').trim();
+    const sIp = String(serverIp || '198.1.10.237').trim();
     let topWin = window;
     try {
         topWin = window.top || window;

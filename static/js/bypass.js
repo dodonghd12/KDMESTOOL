@@ -1,7 +1,7 @@
 /**
  * ==============================================================================
  * KDMES TOOL — BYPASS CONTROLLER
- * Quản lý Bật/Tắt chế độ Strict Mode của MES từ xa (198.1.10.8) & Lưu Audit Log
+ * Quản lý Bật/Tắt chế độ Strict Mode của MES từ xa (198.1.10.237 / 198.1.10.85) & Lưu Audit Log
  * ==============================================================================
  */
 
@@ -9,7 +9,7 @@
     const PAGE_SIZE = 30;
     let isBypassActive = false;
     let isLoading = false;
-    let currentServer = (localStorage.getItem('bypass_selected_server') === '198.1.10.8') ? '198.1.10.8' : '198.1.10.85';
+    let currentServer = (localStorage.getItem('bypass_selected_server') === '198.1.10.85') ? '198.1.10.85' : '198.1.10.237';
     let allLogs = [];
     let filteredLogs = [];
     let currentPage = 1;
@@ -71,7 +71,7 @@
         window.getPageExportData = function () {
             return {
                 rows: filteredLogs.map(r => [
-                    r.server || '198.1.10.8',
+                    r.server || '198.1.10.237',
                     r.ip || '--',
                     r.time || '--',
                     r.note || '--'
@@ -97,7 +97,7 @@
             });
         }
 
-        // Bắt sự kiện chuyển đổi máy chủ (198.1.10.8 <-> 198.1.10.85)
+        // Bắt sự kiện chuyển đổi máy chủ (198.1.10.237 <-> 198.1.10.85)
         if (toggleServerBtn) {
             toggleServerBtn.addEventListener('click', handleToggleServerClick);
         }
@@ -117,7 +117,7 @@
                 const labelText = (labelEl ? labelEl.textContent : '').trim();
                 let targetServer = currentServer;
                 if (labelText.includes('198.1.10.85')) targetServer = '198.1.10.85';
-                else if (labelText.includes('198.1.10.8')) targetServer = '198.1.10.8';
+                else if (labelText.includes('198.1.10.237')) targetServer = '198.1.10.237';
 
                 showStepBadge(`Đang tải docker-compose.yml (${targetServer})...`, 'sync', 'progress');
                 btnOpenComposeYaml.disabled = true;
@@ -166,8 +166,8 @@
             labelEl.textContent = `root@${server}`;
         }
 
-        const otherServer = (server === '198.1.10.8') ? '198.1.10.85' : '198.1.10.8';
-        const otherShort = (server === '198.1.10.8') ? '10.85' : '10.8';
+        const otherServer = (server === '198.1.10.237') ? '198.1.10.85' : '198.1.10.237';
+        const otherShort = (server === '198.1.10.237') ? '10.85' : '10.237';
 
         if (btnTextEl) {
             btnTextEl.textContent = otherShort;
@@ -176,7 +176,7 @@
             btnEl.title = `Chuyển sang ${otherServer}`;
         }
         if (serverBadge) {
-            serverBadge.setAttribute('data-active-server', (server === '198.1.10.85') ? '10.85' : '10.8');
+            serverBadge.setAttribute('data-active-server', (server === '198.1.10.85') ? '10.85' : '10.237');
         }
     }
 
@@ -187,7 +187,7 @@
         if (e) e.stopPropagation();
         if (isLoading) return;
 
-        currentServer = (currentServer === '198.1.10.8') ? '198.1.10.85' : '198.1.10.8';
+        currentServer = (currentServer === '198.1.10.237') ? '198.1.10.85' : '198.1.10.237';
         localStorage.setItem('bypass_selected_server', currentServer);
         updateServerBadgeUI(currentServer);
 
@@ -613,7 +613,7 @@
         }
 
         const html = logs.map((row) => {
-            const server = row.server || '198.1.10.8';
+            const server = row.server || '198.1.10.237';
             const ip = row.ip || '--';
             const time = row.time || '--';
             const note = row.note || '--';
