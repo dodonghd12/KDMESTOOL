@@ -1019,7 +1019,7 @@ def fetch_mes_api_with_retry(method, url, **kwargs):
 
 
 # --- Core Application Constants & Helpers ---
-APP_VERSION = "2.4.72"
+APP_VERSION = "2.4.73"
 _SERVER_BOOT_TIME = int(time.time())
 
 def get_asset_version():
@@ -9909,56 +9909,156 @@ def api_create_kd_account():
 _MES_PASSWORD_CACHE = {}
 _MES_PASSWORD_CACHE_LOCK = threading.Lock()
 
-def resolve_mes_account_password(acc_id, raw_pwd):
+def _cache_mes_password(pwd_bytes, value):
+    with _MES_PASSWORD_CACHE_LOCK:
+        _MES_PASSWORD_CACHE[pwd_bytes] = value
+    return value
+
+
+def resolve_mes_account_password(acc_id, raw_pwd, dept_id=None):
+    """Giải mã mật khẩu MES qua tra cứu tiền ảnh SHA-256 theo mẫu phổ biến."""
     if not raw_pwd:
         return '-'
     pwd_bytes = bytes(raw_pwd) if isinstance(raw_pwd, (bytes, bytearray, memoryview)) else (raw_pwd.encode('utf-8') if isinstance(raw_pwd, str) else None)
     if not pwd_bytes:
         return str(raw_pwd)
-    
+
     # 0. Cache Hit: O(1) in < 0.001ms
     if pwd_bytes in _MES_PASSWORD_CACHE:
         return _MES_PASSWORD_CACHE[pwd_bytes]
-    
-    # 1. Kiểm tra nhanh các biến thể tên tài khoản O(1) (~0.01ms)
-    for variant in (acc_id, acc_id.lower(), acc_id.upper(), acc_id.capitalize(), f"{acc_id}123", f"{acc_id}1234", f"{acc_id}123456"):
-        if hashlib.sha256(variant.encode('utf-8')).digest() == pwd_bytes:
-            with _MES_PASSWORD_CACHE_LOCK:
-                _MES_PASSWORD_CACHE[pwd_bytes] = variant
-            return variant
 
-    # 2. Kiểm tra mật khẩu phổ biến (~0.01ms)
-    common_list = ('123456', '12345', '12345678', '123456789', 'admin', 'password', 'kenda', 'kdmes', 'kverp', '000000', '111111')
+    sha256 = hashlib.sha256
+
+    def _try(candidate):
+        if sha256(candidate.encode('utf-8')).digest() == pwd_bytes:
+            return _cache_mes_password(pwd_bytes, candidate)
+        return None
+
+    # 1. Biến thể tên tài khoản & bộ phận O(1) (< 0.5ms)
+    acc_bases = []
+    seen_bases = set()
+
+    def _add_base(val):
+        if val and val not in seen_bases:
+            seen_bases.add(val)
+            acc_bases.append(val)
+
+    for variant in (acc_id, acc_id.lower(), acc_id.upper(), acc_id.capitalize()):
+        _add_base(variant)
+
+    # Hỗ trợ tên lặp đôi (vd: maimai -> mai)
+    if len(acc_id) >= 4 and len(acc_id) % 2 == 0:
+        half = acc_id[:len(acc_id) // 2]
+        if half.lower() == acc_id[len(acc_id) // 2:].lower():
+            for variant in (half, half.lower(), half.upper(), half.capitalize()):
+                _add_base(variant)
+
+    acc_suffixes = (
+        '', '1', '12', '123', '1234', '12345', '123456',
+        '@123', '@1234', '@123456', '123@', '01', '88', '99',
+        *(str(y) for y in range(2020, 2031)),
+    )
+    acc_prefixes = ('123', '1234', '123456', '0', '1')
+
+    for base in acc_bases:
+        for suf in acc_suffixes:
+            hit = _try(f"{base}{suf}")
+            if hit is not None:
+                return hit
+        for pre in acc_prefixes:
+            hit = _try(f"{pre}{base}")
+            if hit is not None:
+                return hit
+
+    dept_clean = str(dept_id or '').strip()
+    if dept_clean and dept_clean != '-':
+        dept_tokens = []
+        seen_dept = set()
+        raw_depts = [dept_clean, dept_clean.lower(), dept_clean.upper()]
+        if len(dept_clean) > 1 and dept_clean[0].isalpha():
+            raw_depts.append(dept_clean[1:])
+        for tok in raw_depts:
+            if tok and tok not in seen_dept:
+                seen_dept.add(tok)
+                dept_tokens.append(tok)
+
+        dept_combos = ('123', '1234', '123456', '@123', *(str(y) for y in range(2018, 2036)))
+        for dtok in dept_tokens:
+            hit = _try(dtok)
+            if hit is not None:
+                return hit
+            for extra in dept_combos:
+                hit = _try(f"{dtok}{extra}") or _try(f"{extra}{dtok}")
+                if hit is not None:
+                    return hit
+
+    # 2. Mật khẩu phổ biến O(1)
+    common_list = (
+        '123456', '12345', '12345678', '123456789', 'admin', 'password',
+        'kenda', 'kdmes', 'kverp', '000000', '111111',
+        '1234', '1234567', '1234567890', '0000', '1111', '8888', '9999',
+        '666666', '888888', '999999', '123123',
+        'kenda123', 'kenda1234', 'kenda123456', 'kenda@123', 'Kenda@123', 'Kenda123',
+        'admin123', '123456a', '123456@', '123456a@', 'a123456', 'qwerty', 'abc123',
+    )
     for c in common_list:
-        if hashlib.sha256(c.encode('utf-8')).digest() == pwd_bytes:
-            with _MES_PASSWORD_CACHE_LOCK:
-                _MES_PASSWORD_CACHE[pwd_bytes] = c
-            return c
+        hit = _try(c)
+        if hit is not None:
+            return hit
 
-    # 3. Kiểm tra mã thẻ nhân viên 6 số (000000..999999) - Dừng ngay khi tìm thấy (~1-25ms)
+    # 3. Mã thẻ nhân viên 6 số (000000..999999) và 4 số (0000..9999)
     for n in range(1000000):
         cand = f"{n:06d}".encode('ascii')
-        if hashlib.sha256(cand).digest() == pwd_bytes:
-            res = cand.decode('ascii')
-            with _MES_PASSWORD_CACHE_LOCK:
-                _MES_PASSWORD_CACHE[pwd_bytes] = res
-            return res
+        if sha256(cand).digest() == pwd_bytes:
+            return _cache_mes_password(pwd_bytes, cand.decode('ascii'))
 
-    # 4. Kiểm tra ngày tháng (DDMMYYYY) 1950..2030
-    for y in range(1950, 2030):
+    for n in range(10000):
+        cand = f"{n:04d}".encode('ascii')
+        if sha256(cand).digest() == pwd_bytes:
+            return _cache_mes_password(pwd_bytes, cand.decode('ascii'))
+
+    # 4. Tên tài khoản (lower/capitalize) + 4 số (0000..9999)
+    short_bases = []
+    seen_short = set()
+    for base in acc_bases:
+        for v in (base.lower(), base.capitalize()):
+            if v and v not in seen_short:
+                seen_short.add(v)
+                short_bases.append(v)
+
+    for base in short_bases:
+        base_b = base.encode('utf-8')
+        for n in range(10000):
+            cand = base_b + f"{n:04d}".encode('ascii')
+            if sha256(cand).digest() == pwd_bytes:
+                return _cache_mes_password(pwd_bytes, cand.decode('utf-8'))
+
+    # 5. Ngày tháng (DDMMYYYY, YYYYMMDD, DDMMYY, YYMMDD, MMDDYYYY) 1950..2035
+    for y in range(1950, 2036):
+        ys = f"{y:04d}"
+        y2 = ys[2:]
         for m in range(1, 13):
+            ms = f"{m:02d}"
             for d in range(1, 32):
-                cand = f"{d:02d}{m:02d}{y}".encode('ascii')
-                if hashlib.sha256(cand).digest() == pwd_bytes:
-                    res = cand.decode('ascii')
-                    with _MES_PASSWORD_CACHE_LOCK:
-                        _MES_PASSWORD_CACHE[pwd_bytes] = res
-                    return res
+                ds = f"{d:02d}"
+                for fmt in (ds + ms + ys, ys + ms + ds, ds + ms + y2, y2 + ms + ds, ms + ds + ys):
+                    cand = fmt.encode('ascii')
+                    if sha256(cand).digest() == pwd_bytes:
+                        return _cache_mes_password(pwd_bytes, fmt)
 
-    # 5. Mật khẩu không xác định (không giải mã được) -> trả về None (null trong JSON)
-    with _MES_PASSWORD_CACHE_LOCK:
-        _MES_PASSWORD_CACHE[pwd_bytes] = None
-    return None
+    # 6. Mật khẩu tùy chỉnh không xác định -> cache None
+    return _cache_mes_password(pwd_bytes, None)
+
+
+def _build_account_password_fields(acc_id, raw_pwd, dept_id):
+    """Trả về (password_resolved, password_status, password_hash_prefix)."""
+    if not raw_pwd:
+        return '-', 'empty', ''
+    raw_hex = bytes(raw_pwd).hex() if isinstance(raw_pwd, (bytes, bytearray, memoryview)) else ''
+    pwd_resolved = resolve_mes_account_password(acc_id, raw_pwd, dept_id=dept_id)
+    if pwd_resolved is not None and pwd_resolved != '-':
+        return pwd_resolved, 'resolved', raw_hex[:16]
+    return None, 'hashed', raw_hex[:16]
 
 @app.route('/api/account/check-kd-account', methods=['GET', 'POST'])
 @login_required
@@ -10021,11 +10121,13 @@ def api_check_kd_account():
             else:
                 roles_str = '-'
 
-            pwd_resolved = resolve_mes_account_password(acc_id, raw_pwd)
+            pwd_resolved, pwd_status, pwd_hash_short = _build_account_password_fields(acc_id, raw_pwd, dept_id)
 
             result_list.append({
                 'id': acc_id,
                 'password': pwd_resolved,
+                'password_status': pwd_status,
+                'password_hash': pwd_hash_short,
                 'roles': roles_str,
                 'roles_list': roles_list,
                 'department_id': dept_id or '-',
@@ -10091,11 +10193,13 @@ def api_fetch_all_accounts():
             else:
                 roles_str = '-'
 
-            pwd_resolved = resolve_mes_account_password(acc_id, raw_pwd)
+            pwd_resolved, pwd_status, pwd_hash_short = _build_account_password_fields(acc_id, raw_pwd, dept_id)
 
             result_list.append({
                 'id': acc_id,
                 'password': pwd_resolved,
+                'password_status': pwd_status,
+                'password_hash': pwd_hash_short,
                 'roles': roles_str,
                 'roles_list': roles_list,
                 'department_id': dept_id or '-',

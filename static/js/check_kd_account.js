@@ -148,6 +148,37 @@
     });
 
     // ── 4. API CALL & DATA FETCHING ─────────────────────────────────────────────
+    function mapAccountRecord(item) {
+        let initialRoles = [];
+        if (Array.isArray(item.roles_list)) {
+            initialRoles = item.roles_list.map(Number).filter(n => !isNaN(n));
+        } else if (typeof item.roles === 'string' && item.roles.startsWith('{')) {
+            initialRoles = item.roles.replace(/[{}]/g, '').split(',').map(x => parseInt(x.trim(), 10)).filter(x => !isNaN(x));
+        }
+        initialRoles.sort((a, b) => a - b);
+
+        const pwd = item.password !== undefined && item.password !== null ? String(item.password) : '-';
+        const pwdStatus = item.password_status || (pwd !== '-' ? 'resolved' : 'empty');
+
+        return {
+            id: String(item.id || '').trim(),
+            department_id: String(item.department_id || '-').trim(),
+            originalPassword: pwd,
+            originalPasswordStatus: pwdStatus,
+            originalRoles: [...initialRoles],
+            currentPassword: pwd,
+            passwordStatus: pwdStatus,
+            passwordHash: String(item.password_hash || ''),
+            currentRoles: [...initialRoles],
+            isRevealed: false,
+            isEditingPassword: false,
+            editPasswordValue: pwd,
+            passwordModified: false,
+            rolesModified: false,
+            isDirty: false
+        };
+    }
+
     async function fetchAllAccountRecords() {
         if (isFetchingAccounts) return;
         isFetchingAccounts = true;
@@ -203,32 +234,7 @@
             }
 
             // Map and initialize record objects
-            allAccountRecords = (data.result || []).map(item => {
-                let initialRoles = [];
-                if (Array.isArray(item.roles_list)) {
-                    initialRoles = item.roles_list.map(Number).filter(n => !isNaN(n));
-                } else if (typeof item.roles === 'string' && item.roles.startsWith('{')) {
-                    initialRoles = item.roles.replace(/[{}]/g, '').split(',').map(x => parseInt(x.trim(), 10)).filter(x => !isNaN(x));
-                }
-                initialRoles.sort((a, b) => a - b);
-
-                const pwd = item.password !== undefined && item.password !== null ? String(item.password) : '-';
-
-                return {
-                    id: String(item.id || '').trim(),
-                    department_id: String(item.department_id || '-').trim(),
-                    originalPassword: pwd,
-                    originalRoles: [...initialRoles],
-                    currentPassword: pwd,
-                    currentRoles: [...initialRoles],
-                    isRevealed: false,
-                    isEditingPassword: false,
-                    editPasswordValue: pwd,
-                    passwordModified: false,
-                    rolesModified: false,
-                    isDirty: false
-                };
-            });
+            allAccountRecords = (data.result || []).map(mapAccountRecord);
 
             checkAndUpdateDirtyState();
             const clientSearchInp = document.getElementById('clientSearch');
@@ -339,32 +345,7 @@
             }
 
             // Map and initialize record objects
-            allAccountRecords = (data.result || []).map(item => {
-                let initialRoles = [];
-                if (Array.isArray(item.roles_list)) {
-                    initialRoles = item.roles_list.map(Number).filter(n => !isNaN(n));
-                } else if (typeof item.roles === 'string' && item.roles.startsWith('{')) {
-                    initialRoles = item.roles.replace(/[{}]/g, '').split(',').map(x => parseInt(x.trim(), 10)).filter(x => !isNaN(x));
-                }
-                initialRoles.sort((a, b) => a - b);
-
-                const pwd = item.password !== undefined && item.password !== null ? String(item.password) : '-';
-
-                return {
-                    id: String(item.id || '').trim(),
-                    department_id: String(item.department_id || '-').trim(),
-                    originalPassword: pwd,
-                    originalRoles: [...initialRoles],
-                    currentPassword: pwd,
-                    currentRoles: [...initialRoles],
-                    isRevealed: false,
-                    isEditingPassword: false,
-                    editPasswordValue: pwd,
-                    passwordModified: false,
-                    rolesModified: false,
-                    isDirty: false
-                };
-            });
+            allAccountRecords = (data.result || []).map(mapAccountRecord);
 
             checkAndUpdateDirtyState();
             const clientSearchInp = document.getElementById('clientSearch');
@@ -461,9 +442,11 @@
         } else {
             currentFilteredRecords = allAccountRecords.filter(item => {
                 const roleNames = item.currentRoles.map(r => getRoleName(r).toLowerCase()).join(' ');
+                const isHashed = item.passwordStatus === 'hashed' && !item.passwordModified;
                 return (
                     String(item.id || '').toLowerCase().includes(term) ||
                     String(item.currentPassword || '').toLowerCase().includes(term) ||
+                    (isHashed && ('sha-256'.includes(term) || 'tùy chỉnh'.includes(term))) ||
                     String(item.department_id || '').toLowerCase().includes(term) ||
                     roleNames.includes(term) ||
                     item.currentRoles.some(r => String(r) === term)
@@ -607,18 +590,24 @@
                 pwdWrap.style.cssText = 'display: inline-flex; align-items: center; gap: 6px;';
 
                 const pwdSpan = document.createElement('span');
+                const isHashedUnresolved = acc.passwordStatus === 'hashed' && !acc.passwordModified;
                 const isPlain = acc.currentPassword && acc.currentPassword !== '-' && acc.currentPassword !== 'null';
-                const displayPwd = isPlain ? acc.currentPassword : '-';
+                const displayPwd = isHashedUnresolved
+                    ? (acc.isRevealed ? 'SHA-256 (tùy chỉnh)' : '••••••••')
+                    : (isPlain ? acc.currentPassword : '-');
 
                 pwdSpan.textContent = displayPwd;
 
                 // Base style with Blur / Revealed transitions
                 if (acc.isRevealed) {
+                    const revealedColor = acc.passwordModified ? '#fbbf24' : (isHashedUnresolved ? '#f59e0b' : '#38bdf8');
+                    const revealedBg = acc.passwordModified ? 'rgba(251, 191, 36, 0.12)' : (isHashedUnresolved ? 'rgba(245, 158, 11, 0.12)' : 'rgba(56, 189, 248, 0.1)');
+                    const revealedBorder = acc.passwordModified ? '#fbbf24' : (isHashedUnresolved ? 'rgba(245, 158, 11, 0.35)' : 'rgba(56, 189, 248, 0.3)');
                     pwdSpan.style.cssText = `
                         filter: none;
-                        color: ${acc.passwordModified ? '#fbbf24' : '#38bdf8'};
-                        background: ${acc.passwordModified ? 'rgba(251, 191, 36, 0.12)' : 'rgba(56, 189, 248, 0.1)'};
-                        border: 1px solid ${acc.passwordModified ? '#fbbf24' : 'rgba(56, 189, 248, 0.3)'};
+                        color: ${revealedColor};
+                        background: ${revealedBg};
+                        border: 1px solid ${revealedBorder};
                         padding: 2px 8px;
                         border-radius: 5px;
                         cursor: pointer;
@@ -627,7 +616,9 @@
                         font-weight: 600;
                         transition: all 0.2s ease;
                     `;
-                    pwdSpan.title = 'Nhấp 1 lần để làm mờ | Nhấp đúp chuột để sửa mật khẩu';
+                    pwdSpan.title = isHashedUnresolved
+                        ? ('Mật khẩu tùy chỉnh (SHA-256 1 chiều, không thể giải mã ngược)' + (acc.passwordHash ? ' | Hash: ' + acc.passwordHash + '...' : '') + ' | Nhấp đúp hoặc bấm nút sửa để đặt mật khẩu mới')
+                        : 'Nhấp 1 lần để làm mờ | Nhấp đúp chuột để sửa mật khẩu';
                 } else {
                     pwdSpan.style.cssText = `
                         filter: blur(5px);
@@ -641,7 +632,9 @@
                         user-select: none;
                         transition: all 0.2s ease;
                     `;
-                    pwdSpan.title = 'Nhấp 1 lần để xem mật khẩu';
+                    pwdSpan.title = isHashedUnresolved
+                        ? 'Mật khẩu tùy chỉnh (SHA-256 1 chiều) — Nhấp 1 lần để xem trạng thái hoặc đổi mật khẩu'
+                        : 'Nhấp 1 lần để xem mật khẩu';
                 }
 
                 // 1 Click: Toggle blur / reveal
@@ -972,6 +965,10 @@
                 // Update original snapshot
                 dirtyAccounts.forEach(acc => {
                     acc.originalPassword = acc.currentPassword;
+                    if (acc.passwordModified) {
+                        acc.passwordStatus = 'resolved';
+                        acc.originalPasswordStatus = 'resolved';
+                    }
                     acc.originalRoles = [...acc.currentRoles];
                     acc.isDirty = false;
                     acc.passwordModified = false;
@@ -1006,6 +1003,7 @@
             if (btnUndo.disabled || isSavingAccounts) return;
             allAccountRecords.forEach(acc => {
                 acc.currentPassword = acc.originalPassword;
+                acc.passwordStatus = acc.originalPasswordStatus;
                 acc.currentRoles = [...acc.originalRoles];
                 acc.isEditingPassword = false;
                 acc.passwordModified = false;
