@@ -1019,7 +1019,7 @@ def fetch_mes_api_with_retry(method, url, **kwargs):
 
 
 # --- Core Application Constants & Helpers ---
-APP_VERSION = "2.4.76"
+APP_VERSION = "2.4.77"
 _SERVER_BOOT_TIME = int(time.time())
 
 def get_asset_version():
@@ -9007,7 +9007,34 @@ import numpy as np
 
 _rapid_ocr_engine = None
 _ocr_init_error = None
+_ocr_warmed = False
 _ocr_lock = threading.Lock()
+_OCR_THREADS = min(4, max(2, (os.cpu_count() or 4) // 2))
+_OCR_ENGINE_KWARGS = {
+    'det_model_path': None,
+    'det_limit_type': 'max',
+    'det_limit_side_len': 640,
+    'use_angle_cls': False,
+    'intra_op_num_threads': _OCR_THREADS,
+    'inter_op_num_threads': 1,
+}
+
+def _prepare_ocr_dll_paths():
+    if not os.path.exists(_ocr_libs_dir):
+        return False
+    if _ocr_libs_dir not in sys.path:
+        sys.path.append(_ocr_libs_dir)
+    if hasattr(os, 'add_dll_directory'):
+        for _sub in ['', 'onnxruntime', os.path.join('onnxruntime', 'capi'), 'cv2', 'numpy.libs', 'shapely.libs', 'PIL']:
+            _dll_p = os.path.join(_ocr_libs_dir, _sub) if _sub else _ocr_libs_dir
+            if os.path.isdir(_dll_p):
+                try:
+                    os.add_dll_directory(_dll_p)
+                except OSError as _dll_err:
+                    logger.debug(f"Skip DLL dir {_dll_p}: {_dll_err}")
+    _extra_paths = [_ocr_libs_dir, os.path.join(_ocr_libs_dir, 'onnxruntime', 'capi')]
+    os.environ["PATH"] = os.pathsep.join(_extra_paths) + os.pathsep + os.environ.get("PATH", "")
+    return True
 
 def get_rapid_ocr_engine():
     global _rapid_ocr_engine, _ocr_init_error
@@ -9018,50 +9045,56 @@ def get_rapid_ocr_engine():
             return _rapid_ocr_engine, None
         try:
             from rapidocr_onnxruntime import RapidOCR
-            _rapid_ocr_engine = RapidOCR(det_model_path=None, det_limit_type='max', det_limit_side_len=960)
+            _rapid_ocr_engine = RapidOCR(**_OCR_ENGINE_KWARGS)
             print("[INFO] RapidOCR Engine initialized successfully from system packages.")
             return _rapid_ocr_engine, None
         except Exception as _sys_err:
-            if os.path.exists(_ocr_libs_dir):
-                if _ocr_libs_dir not in sys.path:
-                    sys.path.append(_ocr_libs_dir)
-                if hasattr(os, 'add_dll_directory'):
-                    for _sub in ['', 'onnxruntime', os.path.join('onnxruntime', 'capi'), 'cv2', 'numpy.libs', 'shapely.libs', 'PIL']:
-                        _dll_p = os.path.join(_ocr_libs_dir, _sub) if _sub else _ocr_libs_dir
-                        if os.path.isdir(_dll_p):
-                            try:
-                                os.add_dll_directory(_dll_p)
-                            except Exception:
-                                pass
-                _extra_paths = [_ocr_libs_dir, os.path.join(_ocr_libs_dir, 'onnxruntime', 'capi')]
-                os.environ["PATH"] = os.pathsep.join(_extra_paths) + os.pathsep + os.environ.get("PATH", "")
+            if _prepare_ocr_dll_paths():
                 try:
                     from rapidocr_onnxruntime import RapidOCR
-                    _rapid_ocr_engine = RapidOCR(det_model_path=None, det_limit_type='max', det_limit_side_len=960)
+                    _rapid_ocr_engine = RapidOCR(**_OCR_ENGINE_KWARGS)
                     print("[INFO] RapidOCR Engine initialized successfully from bundled ocr_libs.")
                     return _rapid_ocr_engine, None
                 except Exception as _ocr_init_err:
                     _rapid_ocr_engine = None
                     import traceback
                     _ocr_init_error = f"{type(_ocr_init_err).__name__}: {_ocr_init_err}\n{traceback.format_exc()}"
-                    print(f"[WARN] RapidOCR initialization warning: {_ocr_init_err}")
+                    print(f"[WARN] RapidOCR initialization warning: {_ocr_init_error}")
                     return None, _ocr_init_error
-            else:
-                _rapid_ocr_engine = None
-                _ocr_init_error = str(_sys_err)
-                return None, _ocr_init_error
+            _rapid_ocr_engine = None
+            _ocr_init_error = str(_sys_err)
+            return None, _ocr_init_error
 
 def _warmup_rapid_ocr():
-    try:
-        engine, err = get_rapid_ocr_engine()
-        if engine:
-            dummy_img = np.zeros((64, 256, 3), dtype=np.uint8)
-            engine(dummy_img, use_angle_cls=False)
-            print("[INFO] RapidOCR Engine pre-warmed successfully in background.")
-    except Exception as _w_err:
-        print(f"[WARN] RapidOCR background warmup: {_w_err}")
+    global _ocr_warmed
+    engine, err = get_rapid_ocr_engine()
+    if engine is None:
+        return None, err
+    if _ocr_warmed:
+        return engine, None
+    with _ocr_lock:
+        if not _ocr_warmed:
+            try:
+                engine(np.zeros((480, 640, 3), dtype=np.uint8), use_det=True, use_cls=False, use_rec=False)
+                if hasattr(engine, 'text_rec'):
+                    try:
+                        engine.text_rec([np.zeros((48, 320, 3), dtype=np.uint8)] * 6)
+                    except Exception as _rec_err:
+                        logger.debug(f"text_rec warmup fallback: {_rec_err}")
+                        engine(np.zeros((48, 320, 3), dtype=np.uint8), use_det=False, use_cls=False, use_rec=True)
+                else:
+                    engine(np.zeros((48, 320, 3), dtype=np.uint8), use_det=False, use_cls=False, use_rec=True)
+                _ocr_warmed = True
+                print("[INFO] RapidOCR det & rec warmed up successfully.")
+            except Exception as _w_err:
+                print(f"[WARN] RapidOCR warmup warning: {_w_err}")
+    return engine, None
 
-# OCR Engine được làm ấm qua /api/ocr/warmup (IIS applicationInitialization) hoặc lazy-load khi OCR được gọi
+# Làm ấm OCR sau 5s để không tranh CPU khi worker IIS mới khởi chạy các API thường, nhưng sẵn sàng trước khi user quét ảnh
+_ocr_warmup_timer = threading.Timer(5.0, _warmup_rapid_ocr)
+_ocr_warmup_timer.daemon = True
+_ocr_warmup_timer.name = "OCR-Delayed-Warmup"
+_ocr_warmup_timer.start()
 
 def strip_accents(text):
     if not text:
@@ -9403,11 +9436,9 @@ def clean_and_merge_ocr_results(result):
 
 @app.route('/api/ocr/warmup', methods=['GET'])
 def ocr_warmup():
-    engine, err = get_rapid_ocr_engine()
+    engine, err = _warmup_rapid_ocr()
     if engine is not None:
-        dummy_img = np.zeros((64, 256, 3), dtype=np.uint8)
-        engine(dummy_img, use_angle_cls=False)
-        return jsonify({'success': True, 'warmed': True}), 200
+        return jsonify({'success': True, 'warmed': bool(_ocr_warmed)}), 200
     return jsonify({'success': False, 'error': err}), 500
 
 def _extract_ocr_barcodes(lines, direct_barcodes=None, fallback_bc=None):
@@ -9458,8 +9489,55 @@ def _extract_ocr_barcodes(lines, direct_barcodes=None, fallback_bc=None):
         _add(fallback_bc)
     return found
 
+_optional_ocr_modules = {}
+
+def _get_optional_ocr_module(name):
+    if name in _optional_ocr_modules:
+        return _optional_ocr_modules[name]
+    import importlib
+    try:
+        mod = importlib.import_module(name)
+    except Exception as _imp_err:
+        logger.debug(f"Optional OCR decoder '{name}' unavailable: {_imp_err}")
+        mod = None
+    _optional_ocr_modules[name] = mod
+    return mod
+
+def _decode_direct_barcodes(pil_img):
+    """Giải mã trực tiếp barcode 1D/2D bằng zxingcpp hoặc pyzbar (dùng Pillow/NumPy, không lặp ImportError)."""
+    direct_bcs = []
+    zxingcpp = _get_optional_ocr_module('zxingcpp')
+    pyzbar_mod = _get_optional_ocr_module('pyzbar.pyzbar') if zxingcpp is None else None
+    if zxingcpp is None and pyzbar_mod is None:
+        return direct_bcs
+
+    gray = np.array(pil_img.convert('L'))
+    if zxingcpp is not None:
+        try:
+            for target_mat in (gray, np.pad(gray, 20, mode='constant', constant_values=255)):
+                for r in zxingcpp.read_barcodes(target_mat):
+                    t = (r.text or '').strip()
+                    if len(t) >= 8 and t not in direct_bcs:
+                        direct_bcs.append(t)
+                if direct_bcs:
+                    return direct_bcs
+        except Exception as _zx_err:
+            logger.debug(f"zxingcpp decode skip: {_zx_err}")
+
+    if pyzbar_mod is not None:
+        try:
+            for b in pyzbar_mod.decode(gray):
+                b_str = b.data.decode('utf-8', errors='ignore').strip()
+                if len(b_str) >= 8 and b_str not in direct_bcs:
+                    direct_bcs.append(b_str)
+        except Exception as _pzb_err:
+            logger.debug(f"pyzbar decode skip: {_pzb_err}")
+
+    return direct_bcs
+
 @app.route('/api/ocr/recognize', methods=['POST'])
 def ocr_recognize():
+    t0 = time.perf_counter()
     engine, init_err = get_rapid_ocr_engine()
     if engine is None:
         return jsonify({
@@ -9490,8 +9568,6 @@ def ocr_recognize():
         return jsonify({'success': False, 'error': True, 'message': 'Không tìm thấy dữ liệu hình ảnh'}), 400
 
     try:
-        t0 = time.perf_counter()
-
         img = Image.open(io.BytesIO(image_bytes))
         if img.mode in ('RGBA', 'LA') or (img.mode == 'P' and 'transparency' in img.info):
             bg = Image.new('RGB', img.size, (255, 255, 255))
@@ -9502,9 +9578,9 @@ def ocr_recognize():
         elif img.mode != 'RGB':
             img = img.convert('RGB')
 
-        # Tối ưu kích thước: Nếu ảnh quá lớn từ điện thoại/camera (>1200px), resize nhanh để tăng tốc độ nhận diện
-        if max(img.width, img.height) > 1200:
-            img.thumbnail((1200, 1200), Image.Resampling.BILINEAR)
+        # Giới hạn cạnh dài tối đa 1024px để tối ưu thời gian chuẩn bị ảnh và nhận diện
+        if max(img.width, img.height) > 1024:
+            img.thumbnail((1024, 1024), Image.Resampling.BILINEAR)
 
         def score_label_candidate(l_data, direct_bcs=None, found_bcs=None):
             score = len(found_bcs or []) * 10
@@ -9549,36 +9625,8 @@ def ocr_recognize():
             cur_img = img if angle == 0 else img.rotate(angle, expand=True)
             cur_np = np.array(cur_img)
 
-            # Thử đọc trực tiếp tất cả barcode 1D/2D bằng zxingcpp / pyzbar
-            direct_bcs = []
-            try:
-                import zxingcpp
-                gray = cv2.cvtColor(cur_np, cv2.COLOR_RGB2GRAY) if len(cur_np.shape) == 3 else cur_np
-                for target_mat in [gray, cv2.copyMakeBorder(gray, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)]:
-                    res_zx = zxingcpp.read_barcodes(target_mat)
-                    for r in res_zx:
-                        t = r.text.strip()
-                        if t and len(t) >= 8 and t not in direct_bcs:
-                            direct_bcs.append(t)
-                    if direct_bcs:
-                        break
-            except Exception:
-                pass
-
-            if not direct_bcs:
-                try:
-                    from pyzbar import pyzbar as pzb
-                    gray = cv2.cvtColor(cur_np, cv2.COLOR_RGB2GRAY) if len(cur_np.shape) == 3 else cur_np
-                    decoded_bcs = pzb.decode(gray)
-                    if decoded_bcs:
-                        for b in decoded_bcs:
-                            b_str = b.data.decode('utf-8', errors='ignore').strip()
-                            if b_str and len(b_str) >= 8 and b_str not in direct_bcs:
-                                direct_bcs.append(b_str)
-                except Exception:
-                    pass
-
-            result, elapse = engine(cur_np, use_angle_cls=False)
+            direct_bcs = _decode_direct_barcodes(cur_img)
+            result, _elapse = engine(cur_np, use_cls=False)
             full_text, lines, avg_conf, label_data = clean_and_merge_ocr_results(result)
             found_bcs = _extract_ocr_barcodes(
                 lines,
