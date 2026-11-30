@@ -710,22 +710,10 @@ main p {
     background: rgba(255, 255, 255, 0.08);
 }
 
-.db-env-btn.active[data-env="KV1"] {
-    background: #3DD5C0;
-    color: #ffffff;
-    box-shadow: 0 1px 6px rgba(2, 132, 199, 0.45);
-}
-
-.db-env-btn.active[data-env="KV2"] {
+.db-env-btn.active {
     background: #3DD5C0;
     color: #ffffff;
     box-shadow: 0 1px 6px rgba(14, 165, 233, 0.45);
-}
-
-.db-env-btn.active[data-env="DEV"] {
-    background: #1E293B;
-    color: #ffffff;
-    box-shadow: 0 1px 6px rgba(245, 158, 11, 0.45);
 }
 
 .db-env-btn:active {
