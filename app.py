@@ -1019,7 +1019,7 @@ def fetch_mes_api_with_retry(method, url, **kwargs):
 
 
 # --- Core Application Constants & Helpers ---
-APP_VERSION = "2.4.78"
+APP_VERSION = "2.4.79"
 _SERVER_BOOT_TIME = int(time.time())
 
 def get_asset_version():
@@ -11594,6 +11594,29 @@ def _mark_recovery_rolled_back(recovery_id: str, rollback_info: dict):
             continue
 
 
+def _get_recovered_reset_keys(active_env: str):
+    env_upper = (active_env or 'KV2').strip().upper()
+    exact_keys = set()
+    fallback_keys = set()
+    for rec in _read_recovery_log_records():
+        if rec.get('rolled_back'):
+            continue
+        if (rec.get('env') or 'KV2').strip().upper() != env_upper:
+            continue
+        for entry in (rec.get('entries') or []):
+            oid = str(entry.get('oid') or '').strip().lower()
+            reset_ts = str(entry.get('reset_ts') or '').strip()
+            if not oid or not reset_ts:
+                continue
+            st = str(entry.get('station') or '').strip()
+            sname = str(entry.get('site_name') or '').strip()
+            if st and sname:
+                exact_keys.add((oid, reset_ts, st, sname))
+            else:
+                fallback_keys.add((oid, reset_ts))
+    return exact_keys, fallback_keys
+
+
 @app.route('/api/site-reset-recovery/scan', methods=['POST'])
 @login_required
 def api_site_reset_recovery_scan():
@@ -11705,10 +11728,17 @@ def api_site_reset_recovery_scan():
         params.append(station_filter)
 
     try:
+        recovered_exact, recovered_fallback = _get_recovered_reset_keys(active_env)
         with get_pg_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(scan_sql, tuple(params))
                 raw_rows = cur.fetchall()
+                if recovered_exact or recovered_fallback:
+                    raw_rows = [
+                        row for row in raw_rows
+                        if (str(row[11]).strip().lower(), str(int(row[3])), str(row[0]).strip(), str(row[1]).strip()) not in recovered_exact
+                        and (str(row[11]).strip().lower(), str(int(row[3]))) not in recovered_fallback
+                    ]
 
                 cur.execute(active_sites_sql)
                 active_rows = cur.fetchall()
