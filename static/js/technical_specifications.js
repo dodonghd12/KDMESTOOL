@@ -199,8 +199,10 @@ function showProductTypeDropdown(items) {
         return;
     }
 
+    const productTypeInput = document.getElementById('product_type');
+    const selectedProductType = currentProductType || productTypeInput?.dataset.lastSelectedValue || '';
     const orderedItems = typeof window.prioritizeSelectedDropdownItems === 'function'
-        ? window.prioritizeSelectedDropdownItems(items, currentProductType)
+        ? window.prioritizeSelectedDropdownItems(items, selectedProductType)
         : items;
 
     orderedItems.forEach(pt => {
@@ -211,7 +213,7 @@ function showProductTypeDropdown(items) {
         item.title = label;
         item.dataset.value = pt;
 
-        if (pt === currentProductType) {
+        if (pt === selectedProductType) {
             item.classList.add('selected');
         }
 
@@ -219,7 +221,8 @@ function showProductTypeDropdown(items) {
             e.preventDefault();
             clearTimeout(productTypeSearchTimeout);
             const input = document.getElementById('product_type');
-            input.value = label;
+            input.value = label;
+            input.dataset.lastSelectedValue = pt;
             const box = input.closest('.input-box');
             if (box) box.classList.add('has-value');
             input.dispatchEvent(new Event('input', { bubbles: true }));
