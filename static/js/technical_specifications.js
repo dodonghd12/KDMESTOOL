@@ -201,11 +201,8 @@ function showProductTypeDropdown(items) {
 
     const productTypeInput = document.getElementById('product_type');
     const selectedProductType = currentProductType || productTypeInput?.dataset.lastSelectedValue || '';
-    const orderedItems = typeof window.prioritizeSelectedDropdownItems === 'function'
-        ? window.prioritizeSelectedDropdownItems(items, selectedProductType)
-        : items;
 
-    orderedItems.forEach(pt => {
+    items.forEach(pt => {
         const item = document.createElement('div');
         item.className = 'dropdown-item';
         const label = getProductTypeLabel(pt);
@@ -236,8 +233,8 @@ function showProductTypeDropdown(items) {
         dropdown.appendChild(item);
     });
 
-    dropdown.scrollTop = 0;
-    dropdown.classList.add('show');
+    dropdown.classList.add('show');
+    window.scrollSelectedDropdownItemToTop?.(dropdown);
 }
 
 function hideProductTypeDropdown() {

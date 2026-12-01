@@ -9888,18 +9888,21 @@ function resetOcrDropzone(event) {
     const fileInput = document.getElementById('ocrFileInput');
     if (fileInput) fileInput.value = '';
 }
-function prioritizeSelectedDropdownItems(items, selectedValue, getValue = (item) => item) {
-    if (!Array.isArray(items) || items.length <= 1) return Array.isArray(items) ? items.slice() : [];
-    const target = String(selectedValue ?? '').trim().toUpperCase();
-    if (!target) return items.slice();
-
-    const idx = items.findIndex((item) => String(getValue(item) ?? '').trim().toUpperCase() === target);
-    if (idx <= 0) return items.slice();
-
-    return [items[idx], ...items.slice(0, idx), ...items.slice(idx + 1)];
+function scrollSelectedDropdownItemToTop(dropdown, selector = '.dropdown-item.selected, .folder-menu-item.is-selected') {
+    if (!dropdown) return;
+    const selectedEl = dropdown.querySelector(selector);
+    if (!selectedEl) {
+        dropdown.scrollTop = 0;
+        return;
+    }
+    const padTop = parseFloat(getComputedStyle(dropdown).paddingTop) || 0;
+    const targetTop = selectedEl.offsetParent === dropdown
+        ? selectedEl.offsetTop - padTop
+        : dropdown.scrollTop + (selectedEl.getBoundingClientRect().top - dropdown.getBoundingClientRect().top) - padTop;
+    dropdown.scrollTop = Math.max(0, targetTop);
 }
 
-window.prioritizeSelectedDropdownItems = prioritizeSelectedDropdownItems;
+window.scrollSelectedDropdownItemToTop = scrollSelectedDropdownItemToTop;
 window.handleOcrFileSelected = handleOcrFileSelected;
 window.resetOcrDropzone = resetOcrDropzone;
 window.initOcrDropzone = initOcrDropzone;

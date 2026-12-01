@@ -1131,10 +1131,7 @@ async function initMRFormUI() {
             createdByDropdown.innerHTML = '<div class="dropdown-item" style="color:#94a3b8;cursor:default;">Không tìm thấy Department</div>';
         } else {
             const selectedDept = selectedDepartmentOid || (createdByInp?.value || '').trim() || createdByInp?.dataset.lastSelectedValue || '';
-            const ordered = typeof window.prioritizeSelectedDropdownItems === 'function'
-                ? window.prioritizeSelectedDropdownItems(filtered, selectedDept, d => getDeptCode(d))
-                : filtered;
-            ordered.forEach(d => {
+            filtered.forEach(d => {
                 const code = getDeptCode(d);
                 const item = document.createElement('div');
                 item.className = 'dropdown-item';
@@ -1163,8 +1160,8 @@ async function initMRFormUI() {
                 createdByDropdown.appendChild(item);
             });
         }
-        createdByDropdown.scrollTop = 0;
         createdByDropdown.classList.add('show');
+        window.scrollSelectedDropdownItemToTop?.(createdByDropdown);
     }
 
     if (createdByInp && createdByDropdown) {
@@ -1238,10 +1235,7 @@ async function initMRFormUI() {
             stationDropdown.innerHTML = '<div class="dropdown-item" style="color:#94a3b8;cursor:default;">Không tìm thấy Station</div>';
         } else {
             const selectedStation = (stationInp?.value || '').trim() || stationInp?.dataset.lastSelectedValue || '';
-            const ordered = typeof window.prioritizeSelectedDropdownItems === 'function'
-                ? window.prioritizeSelectedDropdownItems(filtered, selectedStation, s => s.id)
-                : filtered;
-            ordered.forEach(s => {
+            filtered.forEach(s => {
                 const item = document.createElement('div');
                 item.className = 'dropdown-item';
                 if (selectedStation && s.id.toUpperCase() === selectedStation.toUpperCase()) {
@@ -1259,8 +1253,8 @@ async function initMRFormUI() {
                 stationDropdown.appendChild(item);
             });
         }
-        stationDropdown.scrollTop = 0;
         stationDropdown.classList.add('show');
+        window.scrollSelectedDropdownItemToTop?.(stationDropdown);
     }
 
     async function openStationDropdown(filter) {

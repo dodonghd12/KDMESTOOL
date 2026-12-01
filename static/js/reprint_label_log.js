@@ -218,10 +218,7 @@
 
         const renderItems = () => {
             dropdown.innerHTML = '';
-            const ordered = typeof window.prioritizeSelectedDropdownItems === 'function'
-                ? window.prioritizeSelectedDropdownItems(LOCATION_OPTIONS, selectedLocationFilter)
-                : LOCATION_OPTIONS;
-            ordered.forEach((loc) => {
+            LOCATION_OPTIONS.forEach((loc) => {
                 const item = document.createElement('div');
                 item.className = 'dropdown-item';
                 if (loc === selectedLocationFilter) item.classList.add('selected');
@@ -247,8 +244,8 @@
                 return;
             }
             renderItems();
-            dropdown.scrollTop = 0;
             dropdown.classList.add('show');
+            window.scrollSelectedDropdownItemToTop?.(dropdown);
         });
 
         input.addEventListener('input', () => {

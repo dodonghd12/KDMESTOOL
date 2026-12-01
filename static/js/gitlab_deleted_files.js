@@ -371,8 +371,8 @@ function toggleProjectDropdown() {
     }
 
     renderProjectDropdownItems();
-    dropdown.scrollTop = 0;
     dropdown.classList.add('show');
+    window.scrollSelectedDropdownItemToTop?.(dropdown);
 }
 
 function renderProjectDropdownItems() {
@@ -383,11 +383,8 @@ function renderProjectDropdownItems() {
     dropdown.innerHTML = '';
 
     const items = ['Tất cả project', ...PROJECT_ITEMS];
-    const orderedItems = typeof window.prioritizeSelectedDropdownItems === 'function'
-        ? window.prioritizeSelectedDropdownItems(items, selectedProjectFilter)
-        : items;
 
-    orderedItems.forEach(proj => {
+    items.forEach(proj => {
         const item = document.createElement('div');
         item.className = 'dropdown-item';
         item.textContent = proj;

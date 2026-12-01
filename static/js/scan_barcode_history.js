@@ -192,11 +192,8 @@ function showDepartmentDropdown(items) {
     }
 
     const selectedDept = (deptInput?.value || '').trim() || deptInput?.dataset.lastSelectedValue || currentDepartmentOid || '';
-    const orderedItems = typeof window.prioritizeSelectedDropdownItems === 'function'
-        ? window.prioritizeSelectedDropdownItems(items, selectedDept, d => d.id || d.departmentId || d.departmentID || '')
-        : items;
     
-    orderedItems.forEach(dept => {
+    items.forEach(dept => {
         const item = document.createElement('div');
         item.className = 'dropdown-item';
         const deptId = dept.id || dept.departmentId || dept.departmentID || '';
@@ -238,8 +235,8 @@ function showDepartmentDropdown(items) {
         dropdown.appendChild(item);
     });
     
-    dropdown.scrollTop = 0;
     dropdown.classList.add('show');
+    window.scrollSelectedDropdownItemToTop?.(dropdown);
 }
 
 function hideDepartmentDropdown() {
@@ -452,11 +449,8 @@ function showStationDropdown(items) {
     }
 
     const selectedStation = (stationInput?.value || '').trim() || stationInput?.dataset.lastSelectedValue || '';
-    const orderedItems = typeof window.prioritizeSelectedDropdownItems === 'function'
-        ? window.prioritizeSelectedDropdownItems(items, selectedStation, st => st.id || st.ID || st.name || (typeof st === 'string' ? st : ''))
-        : items;
     
-    orderedItems.forEach(station => {
+    items.forEach(station => {
         const item = document.createElement('div');
         item.className = 'dropdown-item';
         const stationId = station.id || station.ID || station.name || (typeof station === 'string' ? station : '');
@@ -483,8 +477,8 @@ function showStationDropdown(items) {
         dropdown.appendChild(item);
     });
     
-    dropdown.scrollTop = 0;
     dropdown.classList.add('show');
+    window.scrollSelectedDropdownItemToTop?.(dropdown);
 }
 
 function hideStationDropdown() {

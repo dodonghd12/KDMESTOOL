@@ -609,8 +609,8 @@
         }
 
         renderStatusDropdownItems();
-        dropdown.scrollTop = 0;
         dropdown.classList.add('show');
+        window.scrollSelectedDropdownItemToTop?.(dropdown);
     }
 
     function renderStatusDropdownItems() {
@@ -620,11 +620,7 @@
 
         dropdown.innerHTML = '';
 
-        const orderedOptions = typeof window.prioritizeSelectedDropdownItems === 'function'
-            ? window.prioritizeSelectedDropdownItems(ACCOUNT_STATUS_OPTIONS, accountSelectedStatusFilter, opt => opt.value)
-            : ACCOUNT_STATUS_OPTIONS;
-
-        orderedOptions.forEach(opt => {
+        ACCOUNT_STATUS_OPTIONS.forEach(opt => {
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.textContent = opt.label;
