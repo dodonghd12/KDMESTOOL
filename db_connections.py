@@ -1,3 +1,5 @@
+import os
+import re
 import pg8000
 import pg8000.exceptions
 try:
@@ -8,6 +10,8 @@ import queue
 import threading
 import time
 from contextlib import contextmanager
+
+KDMES_APP_PORT = re.sub(r'\D', '', os.environ.get('KDMES_APP_PORT', '8386')) or '8386'
 
 class DatabaseError(Exception):
     """Lỗi cơ sở dữ liệu chung."""
@@ -73,7 +77,9 @@ class PgConnectionPool:
             # Tắt JIT compiler ở mức session kết nối để tối ưu latency cho các câu lệnh OLTP ngắn
             cur = conn.cursor()
             cur.execute("SET jit = off;")
+            cur.execute(f"SET application_name = 'KDMESTOOL:{KDMES_APP_PORT}';")
             cur.close()
+            conn.commit()
             return conn
         except Exception as e:
             raise DatabaseConnectionError(f"Không thể kết nối đến PostgreSQL {self.host}:{self.port}/{self.database}: {e}")

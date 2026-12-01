@@ -42,6 +42,21 @@
     pointer-events: auto !important;
 }
 
+.printer-setup-page .printer-setup-search-wrapper .input:disabled {
+    opacity: 0.5 !important;
+    cursor: not-allowed !important;
+    pointer-events: auto !important;
+    border-color: var(--color-border-glass) !important;
+    background: var(--color-interactive-disabled-bg) !important;
+    box-shadow: none !important;
+}
+
+.printer-setup-page #btnRefreshLogs:disabled,
+.printer-setup-page #btnOpenPrintersYaml:disabled {
+    pointer-events: auto !important;
+    cursor: not-allowed !important;
+}
+
 .printer-setup-page .printer-setup-search-wrapper .input:focus,
 .printer-setup-page .printer-setup-search-wrapper .input:focus-visible,
 .printer-setup-page .input:focus,
