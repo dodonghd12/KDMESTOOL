@@ -1130,13 +1130,21 @@ async function initMRFormUI() {
         if (filtered.length === 0) {
             createdByDropdown.innerHTML = '<div class="dropdown-item" style="color:#94a3b8;cursor:default;">Không tìm thấy Department</div>';
         } else {
-            filtered.forEach(d => {
+            const selectedDept = selectedDepartmentOid || (createdByInp?.value || '').trim() || createdByInp?.dataset.lastSelectedValue || '';
+            const ordered = typeof window.prioritizeSelectedDropdownItems === 'function'
+                ? window.prioritizeSelectedDropdownItems(filtered, selectedDept, d => getDeptCode(d))
+                : filtered;
+            ordered.forEach(d => {
                 const code = getDeptCode(d);
                 const item = document.createElement('div');
                 item.className = 'dropdown-item';
+                if (selectedDept && code.toUpperCase() === selectedDept.toUpperCase()) {
+                    item.classList.add('selected');
+                }
                 item.textContent = code;
                 item.addEventListener('click', () => {
                     createdByInp.value = code;
+                    createdByInp.dataset.lastSelectedValue = code;
                     selectedDepartmentOid = code;
                     createdByInp.dispatchEvent(new Event('input', { bubbles: true }));
                     createdByInp.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1144,13 +1152,18 @@ async function initMRFormUI() {
                     createdByInp.blur();
 
                     // Department changed → reset dependent Station selection
-                    document.getElementById('mr_station').value = '';
+                    const mrStationInp = document.getElementById('mr_station');
+                    if (mrStationInp) {
+                        mrStationInp.value = '';
+                        delete mrStationInp.dataset.lastSelectedValue;
+                    }
                     cachedStations = [];
                     cachedStationsDeptKey = null;
                 });
                 createdByDropdown.appendChild(item);
             });
         }
+        createdByDropdown.scrollTop = 0;
         createdByDropdown.classList.add('show');
     }
 
@@ -1224,12 +1237,20 @@ async function initMRFormUI() {
         if (filtered.length === 0) {
             stationDropdown.innerHTML = '<div class="dropdown-item" style="color:#94a3b8;cursor:default;">Không tìm thấy Station</div>';
         } else {
-            filtered.forEach(s => {
+            const selectedStation = (stationInp?.value || '').trim() || stationInp?.dataset.lastSelectedValue || '';
+            const ordered = typeof window.prioritizeSelectedDropdownItems === 'function'
+                ? window.prioritizeSelectedDropdownItems(filtered, selectedStation, s => s.id)
+                : filtered;
+            ordered.forEach(s => {
                 const item = document.createElement('div');
                 item.className = 'dropdown-item';
+                if (selectedStation && s.id.toUpperCase() === selectedStation.toUpperCase()) {
+                    item.classList.add('selected');
+                }
                 item.textContent = s.name && s.name !== s.id ? `${s.id} - ${s.name}` : s.id;
                 item.addEventListener('click', () => {
                     stationInp.value = s.id;
+                    stationInp.dataset.lastSelectedValue = s.id;
                     stationInp.dispatchEvent(new Event('input', { bubbles: true }));
                     stationInp.dispatchEvent(new Event('change', { bubbles: true }));
                     stationDropdown.classList.remove('show');
@@ -1238,6 +1259,7 @@ async function initMRFormUI() {
                 stationDropdown.appendChild(item);
             });
         }
+        stationDropdown.scrollTop = 0;
         stationDropdown.classList.add('show');
     }
 

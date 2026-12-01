@@ -9078,6 +9078,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (e.button !== 0) return;
 
             if (input.value.trim() !== '') {
+                input.dataset.lastSelectedValue = input.value.trim();
                 e.preventDefault();
                 input.value = '';
 
@@ -9887,6 +9888,18 @@ function resetOcrDropzone(event) {
     const fileInput = document.getElementById('ocrFileInput');
     if (fileInput) fileInput.value = '';
 }
+function prioritizeSelectedDropdownItems(items, selectedValue, getValue = (item) => item) {
+    if (!Array.isArray(items) || items.length <= 1) return Array.isArray(items) ? items.slice() : [];
+    const target = String(selectedValue ?? '').trim().toUpperCase();
+    if (!target) return items.slice();
+
+    const idx = items.findIndex((item) => String(getValue(item) ?? '').trim().toUpperCase() === target);
+    if (idx <= 0) return items.slice();
+
+    return [items[idx], ...items.slice(0, idx), ...items.slice(idx + 1)];
+}
+
+window.prioritizeSelectedDropdownItems = prioritizeSelectedDropdownItems;
 window.handleOcrFileSelected = handleOcrFileSelected;
 window.resetOcrDropzone = resetOcrDropzone;
 window.initOcrDropzone = initOcrDropzone;

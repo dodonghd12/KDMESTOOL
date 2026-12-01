@@ -211,7 +211,11 @@
         const render = () => {
             dropdown.innerHTML = '';
             const currentVal = getSelected();
-            getOptions().forEach(opt => {
+            const rawOptions = getOptions();
+            const orderedOptions = typeof window.prioritizeSelectedDropdownItems === 'function'
+                ? window.prioritizeSelectedDropdownItems(rawOptions, currentVal, opt => opt.value)
+                : rawOptions;
+            orderedOptions.forEach(opt => {
                 const div = document.createElement('div');
                 div.className = 'dropdown-item';
                 if (opt.value === currentVal && currentVal !== '') div.classList.add('selected');
@@ -235,6 +239,7 @@
             }
             document.querySelectorAll('.dropdown-list.show').forEach(d => d.classList.remove('show'));
             render();
+            dropdown.scrollTop = 0;
             dropdown.classList.add('show');
         });
 

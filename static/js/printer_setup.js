@@ -135,7 +135,18 @@
         const select = document.getElementById('folderSelect');
         if (!wrapper || !menu || !select) return;
 
+        const initialItems = Array.from(menu.querySelectorAll('.folder-menu-item'));
+
         function openMenu() {
+            initialItems.forEach(it => menu.appendChild(it));
+            const currentVal = (select.value || '').trim();
+            if (currentVal) {
+                const selectedItem = initialItems.find(it => (it.dataset.value || '').trim() === currentVal);
+                if (selectedItem && menu.firstElementChild !== selectedItem) {
+                    menu.insertBefore(selectedItem, menu.firstElementChild);
+                }
+            }
+            menu.scrollTop = 0;
             wrapper.classList.add('is-open');
             menu.classList.add('show');
             wrapper.setAttribute('aria-expanded', 'true');
@@ -1564,7 +1575,7 @@
         if (!el) return;
         el.disabled = shouldDisable;
         if (shouldDisable) {
-            el.setAttribute('disabled', 'disabled');
+            el.setAttribute('disabled', '');
         } else {
             el.removeAttribute('disabled');
         }

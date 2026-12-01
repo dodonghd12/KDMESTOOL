@@ -180,31 +180,42 @@ function initializeValidateScanBarcodeEventListeners() {
 
 function showDepartmentDropdown(items) {
     const dropdown = document.getElementById('department-dropdown');
+    const deptInput = document.getElementById('department');
     dropdown.innerHTML = '';
     
     if (items.length === 0) {
         dropdown.classList.remove('show');
         return;
     }
+
+    const selectedDept = (deptInput?.value || '').trim() || deptInput?.dataset.lastSelectedValue || currentDepartmentOid || '';
+    const orderedItems = typeof window.prioritizeSelectedDropdownItems === 'function'
+        ? window.prioritizeSelectedDropdownItems(items, selectedDept, d => d.id || d.departmentId || d.departmentID || '')
+        : items;
     
-    items.forEach(dept => {
+    orderedItems.forEach(dept => {
         const item = document.createElement('div');
         item.className = 'dropdown-item';
         const deptId = dept.id || dept.departmentId || dept.departmentID || '';
         item.textContent = deptId;
         item.dataset.value = deptId;
+        if (selectedDept && deptId.toUpperCase() === selectedDept.toUpperCase()) {
+            item.classList.add('selected');
+        }
         item.addEventListener('mousedown', async (e) => {
             e.preventDefault();
             isSelectingDepartment = true;
             clearTimeout(departmentSearchTimeout);
             const input = document.getElementById('department');
             input.value = deptId;
+            input.dataset.lastSelectedValue = deptId;
             input.closest('.input-box')?.classList.add('has-value');
             currentDepartmentOid = dept.id;
             hideDepartmentDropdown();
 
             const stationInput = document.getElementById('station');
             stationInput.value = '';
+            delete stationInput.dataset.lastSelectedValue;
             stationInput.disabled = true;
             stationInput.closest('.input-box')?.classList.remove('has-value');
             hideStationDropdown();
@@ -226,6 +237,7 @@ function showDepartmentDropdown(items) {
         dropdown.appendChild(item);
     });
     
+    dropdown.scrollTop = 0;
     dropdown.classList.add('show');
 }
 
@@ -379,23 +391,33 @@ async function loadStations(departmentOid) {
 
 function showStationDropdown(items) {
     const dropdown = document.getElementById('station-dropdown');
+    const stationInput = document.getElementById('station');
     dropdown.innerHTML = '';
     
     if (items.length === 0) {
         dropdown.classList.remove('show');
         return;
     }
+
+    const selectedStation = (stationInput?.value || '').trim() || stationInput?.dataset.lastSelectedValue || '';
+    const orderedItems = typeof window.prioritizeSelectedDropdownItems === 'function'
+        ? window.prioritizeSelectedDropdownItems(items, selectedStation, st => st.id || st.ID || st.name || (typeof st === 'string' ? st : ''))
+        : items;
     
-    items.forEach(station => {
+    orderedItems.forEach(station => {
         const item = document.createElement('div');
         item.className = 'dropdown-item';
         const stationId = station.id || station.ID || station.name || (typeof station === 'string' ? station : '');
         item.textContent = stationId;
         item.dataset.value = stationId;
+        if (selectedStation && stationId.toUpperCase() === selectedStation.toUpperCase()) {
+            item.classList.add('selected');
+        }
         item.addEventListener('mousedown', (e) => {
             e.preventDefault();
             const input = document.getElementById('station');
             input.value = stationId;
+            input.dataset.lastSelectedValue = stationId;
             input.closest('.input-box')?.classList.add('has-value');
             hideStationDropdown();
             input.blur();
@@ -404,6 +426,7 @@ function showStationDropdown(items) {
         dropdown.appendChild(item);
     });
     
+    dropdown.scrollTop = 0;
     dropdown.classList.add('show');
 }
 

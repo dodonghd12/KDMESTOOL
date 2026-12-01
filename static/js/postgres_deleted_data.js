@@ -381,6 +381,7 @@ function toggleTableDropdown() {
     }
 
     renderTableDropdownItems();
+    dropdown.scrollTop = 0;
     dropdown.classList.add('show');
 }
 
@@ -392,8 +393,11 @@ function renderTableDropdownItems() {
     dropdown.innerHTML = '';
 
     const items = ['Tất cả bảng', ...AUDIT_TABLES];
+    const orderedItems = typeof window.prioritizeSelectedDropdownItems === 'function'
+        ? window.prioritizeSelectedDropdownItems(items, selectedTableFilter)
+        : items;
 
-    items.forEach(tbl => {
+    orderedItems.forEach(tbl => {
         const item = document.createElement('div');
         item.className = 'dropdown-item';
         item.textContent = tbl;

@@ -609,6 +609,7 @@
         }
 
         renderStatusDropdownItems();
+        dropdown.scrollTop = 0;
         dropdown.classList.add('show');
     }
 
@@ -619,7 +620,11 @@
 
         dropdown.innerHTML = '';
 
-        ACCOUNT_STATUS_OPTIONS.forEach(opt => {
+        const orderedOptions = typeof window.prioritizeSelectedDropdownItems === 'function'
+            ? window.prioritizeSelectedDropdownItems(ACCOUNT_STATUS_OPTIONS, accountSelectedStatusFilter, opt => opt.value)
+            : ACCOUNT_STATUS_OPTIONS;
+
+        orderedOptions.forEach(opt => {
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.textContent = opt.label;

@@ -218,7 +218,10 @@
 
         const renderItems = () => {
             dropdown.innerHTML = '';
-            LOCATION_OPTIONS.forEach((loc) => {
+            const ordered = typeof window.prioritizeSelectedDropdownItems === 'function'
+                ? window.prioritizeSelectedDropdownItems(LOCATION_OPTIONS, selectedLocationFilter)
+                : LOCATION_OPTIONS;
+            ordered.forEach((loc) => {
                 const item = document.createElement('div');
                 item.className = 'dropdown-item';
                 if (loc === selectedLocationFilter) item.classList.add('selected');
@@ -244,6 +247,7 @@
                 return;
             }
             renderItems();
+            dropdown.scrollTop = 0;
             dropdown.classList.add('show');
         });
 

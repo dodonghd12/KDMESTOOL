@@ -199,7 +199,11 @@ function showProductTypeDropdown(items) {
         return;
     }
 
-    items.forEach(pt => {
+    const orderedItems = typeof window.prioritizeSelectedDropdownItems === 'function'
+        ? window.prioritizeSelectedDropdownItems(items, currentProductType)
+        : items;
+
+    orderedItems.forEach(pt => {
         const item = document.createElement('div');
         item.className = 'dropdown-item';
         const label = getProductTypeLabel(pt);
@@ -229,6 +233,7 @@ function showProductTypeDropdown(items) {
         dropdown.appendChild(item);
     });
 
+    dropdown.scrollTop = 0;
     dropdown.classList.add('show');
 }
 
