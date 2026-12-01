@@ -3,8 +3,6 @@ import sys
 import re
 import json
 import time
-import socket
-import subprocess
 import logging
 from logging.handlers import RotatingFileHandler
 from datetime import datetime
@@ -27,12 +25,8 @@ TARGET_TABLES = {
 }
 
 LINE_REGEX = re.compile(
-    r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\.\d+ \+\d+ \[(\d+)\] (\S+)@(\S+) (\S+?)(?:\((\d+)\))? (LOG|DETAIL):\s+(.*)$'
+    r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\.\d+ \+\d+ \[(\d+)\] (\S+)@(\S+) (\S+?)(?:\(\d+\))? (LOG|DETAIL):\s+(.*)$'
 )
-KDMES_PORT_TAG_RE = re.compile(r'/\*\s*kdmes_port=(\d{2,5})\s*\*/\s*')
-APP_NAME_PORT_RE = re.compile(r':(\d{2,5})\b')
-_endpoint_cache = {}
-_local_ips_cache = None
 
 # Cấu hình logging ra file pg_log_shipper.log
 log_file = os.path.join(ROOT_DIR, "pg_log_shipper.log")
@@ -78,90 +72,6 @@ def load_seen_keys(target_dir: str):
 
 def get_target_dir():
     return POSTGRES_AUDIT_LOG_NETWORK_DIR if os.path.exists(POSTGRES_AUDIT_LOG_NETWORK_DIR) else POSTGRES_AUDIT_LOG_LOCAL_DIR
-
-def _get_local_ips():
-    global _local_ips_cache
-    if _local_ips_cache is not None:
-        return _local_ips_cache
-    ips = {'127.0.0.1'}
-    try:
-        hostname = socket.gethostname()
-        _, _, addr_list = socket.gethostbyname_ex(hostname)
-        ips.update(addr_list)
-        if any(a == '198.1.9.245' for a in addr_list):
-            ips.add('198.1.9.245')
-    except OSError:
-        # Ignore hostname resolution failures in restricted environments
-        return ips
-    _local_ips_cache = ips
-    return _local_ips_cache
-
-def _lookup_pg_app_port(pid):
-    try:
-        from db_connections import get_pg_connection
-        with get_pg_connection() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT application_name FROM pg_stat_activity WHERE pid = %s LIMIT 1", (int(pid),))
-            row = cur.fetchone()
-            cur.close()
-        if row and row[0]:
-            m = APP_NAME_PORT_RE.search(str(row[0]))
-            if m:
-                return m.group(1)
-    except Exception as exc:
-        logger.debug(f"pg_stat_activity port lookup skipped for pid {pid}: {exc}")
-    return None
-
-def _lookup_local_service_port(ip, client_port):
-    if not client_port or ip not in _get_local_ips():
-        return None
-    try:
-        res = subprocess.run(['netstat', '-ano', '-p', 'tcp'], capture_output=True, text=True, timeout=2)
-        if res.returncode != 0:
-            return None
-        lines = res.stdout.splitlines()
-        owning_pid = None
-        targets = {f"{ip}:{client_port}", f"0.0.0.0:{client_port}"}
-        for ln in lines:
-            parts = ln.split()
-            if len(parts) >= 5 and parts[0] == 'TCP' and parts[3] == 'ESTABLISHED':
-                if parts[1] in targets and parts[2].endswith(':5432'):
-                    owning_pid = parts[4]
-                    break
-        if not owning_pid:
-            return None
-        if owning_pid == str(os.getpid()):
-            from db_connections import KDMES_APP_PORT
-            return KDMES_APP_PORT
-        for ln in lines:
-            parts = ln.split()
-            if len(parts) >= 5 and parts[0] == 'TCP' and parts[3] == 'LISTENING' and parts[4] == owning_pid:
-                port_part = parts[1].rsplit(':', 1)[-1]
-                if port_part.isdigit():
-                    return port_part
-    except Exception as exc:
-        logger.debug(f"netstat port lookup skipped for {ip}:{client_port}: {exc}")
-    return None
-
-def resolve_client_endpoint(ip, client_port, pid, msg=''):
-    tag_match = KDMES_PORT_TAG_RE.search(msg or '')
-    if tag_match:
-        return f"{ip}:{tag_match.group(1)}"
-
-    cache_key = (str(pid), ip, client_port or '')
-    cached = _endpoint_cache.get(cache_key)
-    if cached:
-        return cached
-
-    port = _lookup_pg_app_port(pid) or _lookup_local_service_port(ip, client_port) or client_port
-    endpoint = f"{ip}:{port}" if port else ip
-    if len(_endpoint_cache) >= 500:
-        _endpoint_cache.clear()
-    _endpoint_cache[cache_key] = endpoint
-    return endpoint
-
-def strip_port_tag(msg):
-    return KDMES_PORT_TAG_RE.sub('', msg or '')
 
 def enrich_material_resource(oid_or_id: str, client_user: str = "system", id_key: str = "oid") -> dict:
     """Truy vấn collect_record và work_order để tái tạo đầy đủ 22 cột chuẩn của kvmes.material_resource."""
@@ -387,21 +297,19 @@ def run_log_shipper_stream():
                 log_type = entry.get('log_type')
                 pid = entry.get('pid')
                 msg = entry.get('msg', '')
-                clean_stmt = strip_port_tag(msg).strip()
 
                 if log_type == 'LOG':
-                    table, id_key, vals = extract_delete_records(clean_stmt)
+                    table, id_key, vals = extract_delete_records(msg)
                     if table and vals:
-                        client_endpoint = resolve_client_endpoint(entry['ip'], entry.get('port'), pid, msg)
                         if vals == ['$PREPARED$']:
                             # Chờ dòng DETAIL tiếp theo cho pid này
                             pending_prepared[pid] = {
                                 'ts': entry['ts'],
-                                'ip': client_endpoint,
+                                'ip': entry['ip'],
                                 'user': entry['user'],
                                 'table': table,
                                 'id_key': id_key,
-                                'msg': clean_stmt
+                                'msg': msg
                             }
                         else:
                             # Trích xuất được trực tiếp (simple query / pgAdmin multi-line / IN (...))
@@ -412,14 +320,14 @@ def run_log_shipper_stream():
                                     rec_data = {
                                         id_key: val,
                                         'user': entry['user'],
-                                        'client_ip': client_endpoint,
-                                        'statement': clean_stmt
+                                        'client_ip': entry['ip'],
+                                        'statement': msg.strip()
                                     }
                                 audit_entry = {
                                     "timestamp": entry['ts'],
                                     "schema": "kvmes",
                                     "table": table,
-                                    "client_ip": client_endpoint,
+                                    "client_ip": entry['ip'],
                                     "record_oid": val,
                                     "data": rec_data
                                 }
@@ -460,14 +368,13 @@ def run_log_shipper_stream():
                     # Bắt đầu một log entry mới -> Xử lý entry trước đó nếu có
                     if current_entry:
                         process_completed_entry(current_entry)
-                    ts, pid, user, db, ip, client_port, log_type, msg = m.groups()
+                    ts, pid, user, db, ip, log_type, msg = m.groups()
                     current_entry = {
                         'ts': ts,
                         'pid': pid,
                         'user': user,
                         'db': db,
                         'ip': ip,
-                        'port': client_port,
                         'log_type': log_type,
                         'msg': msg
                     }

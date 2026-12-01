@@ -1,6 +1,5 @@
 import json
 from db_connections import (
-    KDMES_APP_PORT,
     get_pg_connection,
     get_pg_dev_connection,
     get_pg_kv1_connection,
@@ -79,12 +78,6 @@ def execute_pg_kv1_select_query(query, params=()):
     except Exception as e:
         raise _classify_db_exception(e, "PostgreSQL KV1 (198.1.1.92)")
 
-def _tag_delete_query_with_port(query):
-    """Gắn comment port dịch vụ vào câu lệnh DELETE để log PostgreSQL nhận diện chính xác nguồn gọi."""
-    if isinstance(query, str) and 'delete' in query.lower() and 'kdmes_port=' not in query:
-        return f"/* kdmes_port={KDMES_APP_PORT} */ {query}"
-    return query
-
 def execute_pg_kv1_update_query(query, params):
     """
     Thực thi câu lệnh UPDATE / DELETE trên KV1 PostgreSQL (198.1.1.92).
@@ -92,7 +85,7 @@ def execute_pg_kv1_update_query(query, params):
     try:
         with get_pg_kv1_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute(_tag_delete_query_with_port(query), params)
+            cursor.execute(query, params)
             conn.commit()
             cursor.close()
     except Exception as e:
@@ -107,7 +100,7 @@ def execute_pg_update_query(query, params):
     try:
         with get_pg_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute(_tag_delete_query_with_port(query), params)
+            cursor.execute(query, params)
             conn.commit()
             cursor.close()
             return True
