@@ -413,6 +413,15 @@
     justify-content: space-between;
     gap: 8px;
     width: 100%;
+    cursor: pointer;
+    border-radius: 6px;
+    padding: 3px 6px;
+    margin: -3px -6px;
+    transition: background 0.16s ease;
+}
+
+.printer-cell-wrapper:hover {
+    background: rgba(56, 189, 248, 0.08);
 }
 
 .printer-badge-group {
@@ -483,44 +492,6 @@
 
 .btn-return-default-printer .material-symbols-outlined {
     font-size: 16px;
-    line-height: 1;
-    font-weight: 600;
-}
-
-/* Button Change Printer (Edit) */
-.btn-change-printer {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    padding: 0;
-    margin: 0;
-    border-radius: 4px;
-    background: rgba(56, 189, 248, 0.08);
-    border: 1px dashed rgba(56, 189, 248, 0.45);
-    color: #38bdf8;
-    cursor: pointer;
-    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-    outline: none;
-    user-select: none;
-    flex-shrink: 0;
-}
-
-.btn-change-printer:hover {
-    background: rgba(56, 189, 248, 0.22);
-    border-color: #38bdf8;
-    color: #7dd3fc;
-    box-shadow: 0 0 10px rgba(56, 189, 248, 0.35);
-    transform: translateY(-1px);
-}
-
-.btn-change-printer:active {
-    transform: none;
-}
-
-.btn-change-printer .material-symbols-outlined {
-    font-size: 14px;
     line-height: 1;
     font-weight: 600;
 }
@@ -1171,9 +1142,7 @@ body.theme-light .printer-dropdown-item:hover {
 }
 
 :root[data-theme="light"] .btn-add-station,
-body.theme-light .btn-add-station,
-:root[data-theme="light"] .btn-change-printer,
-body.theme-light .btn-change-printer {
+body.theme-light .btn-add-station {
     background: rgba(2, 132, 199, 0.06);
     border-color: rgba(2, 132, 199, 0.4);
     color: #0284c7;

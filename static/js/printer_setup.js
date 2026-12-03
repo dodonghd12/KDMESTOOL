@@ -542,7 +542,7 @@
                         </div>
                     </td>
                     <td>
-                        <div class="printer-cell-wrapper">
+                        <div class="printer-cell-wrapper" data-group-index="${targetGroupIndex}" title="Nhấp để chọn máy in từ danh sách CUPS">
                             <div class="printer-badge-group">
                                 <span class="printer-name-tag ${isCustom ? 'is-custom' : ''} ${!hasPrinter ? 'is-empty' : ''}">
                                     <span class="material-symbols-outlined printer-icon">print</span>
@@ -554,9 +554,6 @@
                                     </button>
                                 ` : ''}
                             </div>
-                            <button type="button" class="btn-change-printer" data-group-index="${targetGroupIndex}" title="Chọn máy in từ danh sách CUPS" aria-label="Đổi máy in">
-                                <span class="material-symbols-outlined">edit</span>
-                            </button>
                         </div>
                     </td>
                 </tr>
@@ -684,14 +681,14 @@
                 return;
             }
 
-            // 4. Bấm nút đổi máy in để mở printer floating dropdown
-            const changePrinterBtn = e.target.closest('.btn-change-printer');
-            if (changePrinterBtn) {
+            // 4. Bấm vào ô printer-cell-wrapper để mở printer floating dropdown
+            const printerCellWrap = e.target.closest('.printer-cell-wrapper');
+            if (printerCellWrap) {
                 e.preventDefault();
                 e.stopPropagation();
                 closeStationFloatingDropdown();
-                const groupIndex = parseInt(changePrinterBtn.dataset.groupIndex, 10);
-                togglePrinterFloatingDropdown(groupIndex, changePrinterBtn);
+                const groupIndex = parseInt(printerCellWrap.dataset.groupIndex, 10);
+                togglePrinterFloatingDropdown(groupIndex, printerCellWrap);
                 return;
             }
 
@@ -1036,7 +1033,7 @@
         // Bấm ngoài để đóng
         document.addEventListener('click', (e) => {
             if (dropdown.style.display === 'none') return;
-            if (!dropdown.contains(e.target) && !e.target.closest('.btn-change-printer')) {
+            if (!dropdown.contains(e.target) && !e.target.closest('.printer-cell-wrapper')) {
                 closePrinterFloatingDropdown();
             }
         });
@@ -1327,7 +1324,7 @@
         }
 
         if (typeof Toast !== 'undefined' && Toast.info) {
-            Toast.info('Đã thêm nhóm mới', 'Chọn trạm (nút +) và máy in (nút sửa) rồi nhấn giữ để lưu');
+            Toast.info('Đã thêm nhóm mới', 'Chọn trạm (nút +) và nhấp ô máy in rồi nhấn giữ để lưu');
         }
     }
 
