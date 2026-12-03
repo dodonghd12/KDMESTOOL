@@ -318,10 +318,9 @@
             }, true);
         }
 
-        // 7. Khởi tạo các bộ điều khiển Station Floating Dropdown, Printer Floating Dropdown, Add Group, Undo, SaveHold
+        // 7. Khởi tạo các bộ điều khiển Station Floating Dropdown, Printer Floating Dropdown, Undo, SaveHold
         initFloatingDropdown();
         initPrinterFloatingDropdown();
-        initAddGroupButton();
         initUndoButton();
         initSaveHoldButton();
         checkDirtyAndUpdateFooter();
@@ -564,6 +563,18 @@
             `;
         });
 
+        html += `
+            <tr class="add-printer-group-row">
+                <td style="text-align: center;">
+                    <button type="button" class="btn-add-station btn-add-printer-group" id="btnAddPrinterGroup" title="Thêm nhóm máy in mới" aria-label="Thêm nhóm máy in mới">
+                        <span class="material-symbols-outlined">add</span>
+                    </button>
+                </td>
+                <td></td>
+                <td></td>
+            </tr>
+        `;
+
         tbody.innerHTML = html;
 
         if (footer) footer.classList.remove('hidden');
@@ -702,6 +713,17 @@
                 closeStationFloatingDropdown();
                 const groupIndex = parseInt(changePrinterBtn.dataset.groupIndex, 10);
                 togglePrinterFloatingDropdown(groupIndex, changePrinterBtn);
+                return;
+            }
+
+            // 5. Bấm nút thêm nhóm máy in mới ở dòng cuối bảng
+            const addGroupBtn = e.target.closest('.btn-add-printer-group');
+            if (addGroupBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!addGroupBtn.disabled) {
+                    addNewPrinterGroup();
+                }
                 return;
             }
         });
@@ -1296,15 +1318,6 @@
         if (typeof Toast !== 'undefined' && Toast.success) {
             Toast.success('Đã chọn máy in', `Đã gán ${printerName} cho nhóm #${groupIndex + 1}`);
         }
-    }
-
-    function initAddGroupButton() {
-        const btnAdd = document.getElementById('btnAddPrinterGroup');
-        if (!btnAdd) return;
-        btnAdd.addEventListener('click', () => {
-            if (btnAdd.disabled) return;
-            addNewPrinterGroup();
-        });
     }
 
     function addNewPrinterGroup() {
