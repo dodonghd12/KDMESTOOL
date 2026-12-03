@@ -533,7 +533,7 @@
 
             html += `
                 <tr data-group-index="${targetGroupIndex}" class="${isNewGroup ? 'is-new-group' : ''}">
-                    <td style="text-align: center; font-weight: 600; color: var(--color-text-muted);">${index + 1}${isNewGroup ? '<span class="station-new-tag" style="margin-left: 4px;">Mới</span>' : ''}</td>
+                    <td style="text-align: center; font-weight: 600; color: var(--color-text-muted);">${index + 1}</td>
                     <td>
                         <div class="stations-cell-wrapper">
                             ${stationsHtml || '<span style="color: var(--color-text-muted); font-size: 11.5px; font-style: italic;">Chưa có trạm</span>'}
@@ -558,11 +558,6 @@
                             <button type="button" class="btn-change-printer" data-group-index="${targetGroupIndex}" title="Chọn máy in từ danh sách CUPS" aria-label="Đổi máy in">
                                 <span class="material-symbols-outlined">edit</span>
                             </button>
-                            ${isNewGroup ? `
-                                <button type="button" class="btn-remove-new-group" data-group-index="${targetGroupIndex}" title="Xóa nhóm mới chưa lưu" aria-label="Xóa nhóm mới">
-                                    <span class="material-symbols-outlined">delete</span>
-                                </button>
-                            ` : ''}
                         </div>
                     </td>
                 </tr>
@@ -707,16 +702,6 @@
                 closeStationFloatingDropdown();
                 const groupIndex = parseInt(changePrinterBtn.dataset.groupIndex, 10);
                 togglePrinterFloatingDropdown(groupIndex, changePrinterBtn);
-                return;
-            }
-
-            // 5. Xóa nhóm máy in mới chưa lưu
-            const removeNewGroupBtn = e.target.closest('.btn-remove-new-group');
-            if (removeNewGroupBtn) {
-                e.preventDefault();
-                e.stopPropagation();
-                const groupIndex = parseInt(removeNewGroupBtn.dataset.groupIndex, 10);
-                removeNewPrinterGroup(groupIndex);
                 return;
             }
         });
@@ -1352,29 +1337,6 @@
         if (typeof Toast !== 'undefined' && Toast.info) {
             Toast.info('Đã thêm nhóm mới', 'Chọn trạm (nút +) và máy in (nút sửa) rồi nhấn giữ để lưu');
         }
-    }
-
-    function removeNewPrinterGroup(groupIndex) {
-        if (isNaN(groupIndex) || !currentGroups[groupIndex] || !currentGroups[groupIndex].isNewGroup) return;
-
-        currentGroups.splice(groupIndex, 1);
-
-        const nextAdded = new Set();
-        newlyAddedStations.forEach((key) => {
-            const sepIdx = key.indexOf(':');
-            if (sepIdx === -1) return;
-            const idx = parseInt(key.slice(0, sepIdx), 10);
-            const st = key.slice(sepIdx + 1);
-            if (idx < groupIndex) nextAdded.add(`${idx}:${st}`);
-            else if (idx > groupIndex) nextAdded.add(`${idx - 1}:${st}`);
-        });
-        newlyAddedStations.clear();
-        nextAdded.forEach(k => newlyAddedStations.add(k));
-
-        closeStationFloatingDropdown();
-        closePrinterFloatingDropdown();
-        renderTable(currentGroups);
-        checkDirtyAndUpdateFooter();
     }
 
     function getIncompleteNewGroupReason() {

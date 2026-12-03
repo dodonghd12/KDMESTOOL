@@ -1019,7 +1019,7 @@ def fetch_mes_api_with_retry(method, url, **kwargs):
 
 
 # --- Core Application Constants & Helpers ---
-APP_VERSION = "2.4.85"
+APP_VERSION = "2.4.86"
 _SERVER_BOOT_TIME = int(time.time())
 
 def get_asset_version():
@@ -11100,6 +11100,8 @@ def update_yaml_printers_manager_content(raw_yaml: str, updated_groups: list) ->
             if not extra_printer or extra_printer == '--':
                 raise ValueError("Nhóm máy in mới chưa chọn máy in (printerName)")
 
+            if appended_lines or groups_info:
+                appended_lines.append("")
             appended_lines.append(f"{header_indent}- stations:")
             for st in extra_stations:
                 appended_lines.append(f"{station_indent}- {st}")
