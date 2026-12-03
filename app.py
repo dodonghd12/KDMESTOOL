@@ -1019,7 +1019,7 @@ def fetch_mes_api_with_retry(method, url, **kwargs):
 
 
 # --- Core Application Constants & Helpers ---
-APP_VERSION = "2.4.84"
+APP_VERSION = "2.4.85"
 _SERVER_BOOT_TIME = int(time.time())
 
 def get_asset_version():
@@ -11026,16 +11026,20 @@ def update_yaml_printers_manager_content(raw_yaml: str, updated_groups: list) ->
     cur_g = None
     
     for idx, line in enumerate(lines):
-        if re.match(r'^\s*-\s+stations:', line):
+        m_header = re.match(r'^(\s*)-\s+stations:', line)
+        if m_header:
             if cur_g is not None:
                 groups_info.append(cur_g)
             cur_g = {
                 'header_idx': idx,
+                'header_indent': m_header.group(1),
+                'last_idx': idx,
                 'station_lines': [],
                 'station_indices': [],
                 'ended_stations': False,
                 'printer_idx': None,
                 'printer_indent': '    ',
+                'timeout_line': None,
                 'comment_printer_idx': None,
                 'orig_printer_name': '',
                 'orig_default_printer_name': ''
@@ -11045,8 +11049,12 @@ def update_yaml_printers_manager_content(raw_yaml: str, updated_groups: list) ->
             if re.match(r'^\s{2,6}-\s+', line) and not cur_g.get('ended_stations'):
                 cur_g['station_lines'].append(line)
                 cur_g['station_indices'].append(idx)
+                cur_g['last_idx'] = idx
             elif re.match(r'^\s{2,6}[a-zA-Z0-9_-]+:', line):
                 cur_g['ended_stations'] = True
+                cur_g['last_idx'] = idx
+                if re.match(r'^\s*timeout\s*:', line):
+                    cur_g['timeout_line'] = line
                 m_p = re.match(r'^(\s*)printerName\s*:\s*([^\s#]+)', line)
                 if m_p:
                     cur_g['printer_idx'] = idx
@@ -11055,6 +11063,7 @@ def update_yaml_printers_manager_content(raw_yaml: str, updated_groups: list) ->
             elif re.match(r'^\s*(?:#|--)\s*(?:--\s*)?printerName\s*:\s*([^\s#]+)', line):
                 if cur_g.get('printer_idx') is not None and idx == cur_g['printer_idx'] + 1:
                     cur_g['comment_printer_idx'] = idx
+                    cur_g['last_idx'] = idx
                     m_cp = re.match(r'^\s*(?:#|--)\s*(?:--\s*)?printerName\s*:\s*([^\s#]+)', line)
                     cur_g['orig_default_printer_name'] = m_cp.group(1).strip()
             elif re.match(r'^[a-zA-Z0-9_-]+:', line) or line.startswith('---'):
@@ -11063,8 +11072,46 @@ def update_yaml_printers_manager_content(raw_yaml: str, updated_groups: list) ->
     if cur_g is not None:
         groups_info.append(cur_g)
 
-    if len(groups_info) != len(updated_groups):
+    if len(updated_groups) < len(groups_info):
         raise ValueError(f"Số lượng nhóm không khớp: YAML gốc có {len(groups_info)} nhóm, dữ liệu gửi lên có {len(updated_groups)} nhóm")
+
+    # Chuẩn bị các nhóm mới được thêm ở cuối (nếu có) và chèn sau nhóm cuối cùng hiện tại
+    # để giữ nguyên chỉ số dòng của các nhóm gốc 0..len(groups_info)-1
+    if len(updated_groups) > len(groups_info):
+        ref_g = groups_info[-1] if groups_info else None
+        header_indent = ref_g['header_indent'] if ref_g else '  '
+        field_indent = ref_g['printer_indent'] if ref_g else '    '
+        station_indent = '    '
+        if ref_g and ref_g['station_lines']:
+            m_st = re.match(r'^(\s+)-\s+', ref_g['station_lines'][0])
+            if m_st:
+                station_indent = m_st.group(1)
+        timeout_line = (ref_g.get('timeout_line') if ref_g else None) or f"{field_indent}timeout: 2"
+
+        appended_lines = []
+        for extra_g in updated_groups[len(groups_info):]:
+            extra_stations = extra_g.get('stations') or []
+            if isinstance(extra_stations, str):
+                extra_stations = [extra_stations]
+            extra_stations = [str(s).strip() for s in extra_stations if str(s).strip()]
+            if not extra_stations:
+                raise ValueError("Nhóm máy in mới phải có ít nhất 1 station")
+            extra_printer = str(extra_g.get('printerName') or '').strip()
+            if not extra_printer or extra_printer == '--':
+                raise ValueError("Nhóm máy in mới chưa chọn máy in (printerName)")
+
+            appended_lines.append(f"{header_indent}- stations:")
+            for st in extra_stations:
+                appended_lines.append(f"{station_indent}- {st}")
+            appended_lines.append(timeout_line)
+            appended_lines.append(f"{field_indent}printerName: {extra_printer}")
+
+        if groups_info:
+            insert_pos = groups_info[-1]['last_idx'] + 1
+        else:
+            net_idx = next((i for i, l in enumerate(lines) if re.match(r'^\s*networkGroups\s*:', l)), None)
+            insert_pos = (net_idx + 1) if net_idx is not None else len(lines)
+        lines[insert_pos:insert_pos] = appended_lines
 
     # Xử lý các nhóm từ dưới lên trên (bottom to top) để chỉ số dòng không bị lệch
     for g_idx in range(len(groups_info) - 1, -1, -1):

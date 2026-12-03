@@ -318,9 +318,10 @@
             }, true);
         }
 
-        // 7. Khởi tạo các bộ điều khiển Station Floating Dropdown, Printer Floating Dropdown, Undo, SaveHold
+        // 7. Khởi tạo các bộ điều khiển Station Floating Dropdown, Printer Floating Dropdown, Add Group, Undo, SaveHold
         initFloatingDropdown();
         initPrinterFloatingDropdown();
+        initAddGroupButton();
         initUndoButton();
         initSaveHoldButton();
         checkDirtyAndUpdateFooter();
@@ -521,15 +522,18 @@
                 `;
             }).join('');
 
-            const curPrinter = String(group.printerName || '--').trim();
-            const defPrinter = String(group.defaultPrinterName || group.printerName || '--').trim();
-            const isCustom = Boolean(group.isCustomPrinter) || (curPrinter !== defPrinter && defPrinter !== '--');
+            const rawPrinter = String(group.printerName || '').trim();
+            const hasPrinter = Boolean(rawPrinter && rawPrinter !== '--');
+            const curPrinter = hasPrinter ? rawPrinter : 'Chưa chọn máy in';
+            const defPrinter = String(group.defaultPrinterName || '').trim();
+            const isCustom = hasPrinter && (Boolean(group.isCustomPrinter) || (defPrinter !== '' && defPrinter !== '--' && curPrinter !== defPrinter));
             const safePrinter = escapeHtml(curPrinter);
-            const safeDefault = escapeHtml(defPrinter);
+            const safeDefault = escapeHtml(defPrinter || curPrinter);
+            const isNewGroup = Boolean(group.isNewGroup);
 
             html += `
-                <tr data-group-index="${targetGroupIndex}">
-                    <td style="text-align: center; font-weight: 600; color: var(--color-text-muted);">${index + 1}</td>
+                <tr data-group-index="${targetGroupIndex}" class="${isNewGroup ? 'is-new-group' : ''}">
+                    <td style="text-align: center; font-weight: 600; color: var(--color-text-muted);">${index + 1}${isNewGroup ? '<span class="station-new-tag" style="margin-left: 4px;">Mới</span>' : ''}</td>
                     <td>
                         <div class="stations-cell-wrapper">
                             ${stationsHtml || '<span style="color: var(--color-text-muted); font-size: 11.5px; font-style: italic;">Chưa có trạm</span>'}
@@ -541,7 +545,7 @@
                     <td>
                         <div class="printer-cell-wrapper">
                             <div class="printer-badge-group">
-                                <span class="printer-name-tag ${isCustom ? 'is-custom' : ''}">
+                                <span class="printer-name-tag ${isCustom ? 'is-custom' : ''} ${!hasPrinter ? 'is-empty' : ''}">
                                     <span class="material-symbols-outlined printer-icon">print</span>
                                     <span class="printer-name-text">${safePrinter}</span>
                                 </span>
@@ -554,6 +558,11 @@
                             <button type="button" class="btn-change-printer" data-group-index="${targetGroupIndex}" title="Chọn máy in từ danh sách CUPS" aria-label="Đổi máy in">
                                 <span class="material-symbols-outlined">edit</span>
                             </button>
+                            ${isNewGroup ? `
+                                <button type="button" class="btn-remove-new-group" data-group-index="${targetGroupIndex}" title="Xóa nhóm mới chưa lưu" aria-label="Xóa nhóm mới">
+                                    <span class="material-symbols-outlined">delete</span>
+                                </button>
+                            ` : ''}
                         </div>
                     </td>
                 </tr>
@@ -698,6 +707,16 @@
                 closeStationFloatingDropdown();
                 const groupIndex = parseInt(changePrinterBtn.dataset.groupIndex, 10);
                 togglePrinterFloatingDropdown(groupIndex, changePrinterBtn);
+                return;
+            }
+
+            // 5. Xóa nhóm máy in mới chưa lưu
+            const removeNewGroupBtn = e.target.closest('.btn-remove-new-group');
+            if (removeNewGroupBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                const groupIndex = parseInt(removeNewGroupBtn.dataset.groupIndex, 10);
+                removeNewPrinterGroup(groupIndex);
                 return;
             }
         });
@@ -1276,9 +1295,14 @@
             return;
         }
 
-        const def = group.defaultPrinterName || group.printerName;
+        if (group.isNewGroup && !group.defaultPrinterName) {
+            group.defaultPrinterName = printerName;
+            group.isCustomPrinter = false;
+        } else {
+            const def = group.defaultPrinterName || group.printerName;
+            group.isCustomPrinter = (printerName !== def);
+        }
         group.printerName = printerName;
-        group.isCustomPrinter = (printerName !== def);
 
         closePrinterFloatingDropdown();
         renderTable(currentGroups);
@@ -1287,6 +1311,87 @@
         if (typeof Toast !== 'undefined' && Toast.success) {
             Toast.success('Đã chọn máy in', `Đã gán ${printerName} cho nhóm #${groupIndex + 1}`);
         }
+    }
+
+    function initAddGroupButton() {
+        const btnAdd = document.getElementById('btnAddPrinterGroup');
+        if (!btnAdd) return;
+        btnAdd.addEventListener('click', () => {
+            if (btnAdd.disabled) return;
+            addNewPrinterGroup();
+        });
+    }
+
+    function addNewPrinterGroup() {
+        if (!selectedFolder || isLoading || isSavingChanges) return;
+
+        const searchInput = document.getElementById('clientSearch');
+        if (searchInput && searchInput.value.trim() !== '') {
+            searchInput.value = '';
+        }
+
+        closeStationFloatingDropdown();
+        closePrinterFloatingDropdown();
+
+        currentGroups.push({
+            stations: [],
+            printerName: '',
+            defaultPrinterName: '',
+            isCustomPrinter: false,
+            isNewGroup: true
+        });
+
+        renderTable(currentGroups);
+        checkDirtyAndUpdateFooter();
+
+        const tableScroll = document.querySelector('.printer-setup-table-scroll');
+        if (tableScroll) {
+            tableScroll.scrollTo({ top: tableScroll.scrollHeight, behavior: 'smooth' });
+        }
+
+        if (typeof Toast !== 'undefined' && Toast.info) {
+            Toast.info('Đã thêm nhóm mới', 'Chọn trạm (nút +) và máy in (nút sửa) rồi nhấn giữ để lưu');
+        }
+    }
+
+    function removeNewPrinterGroup(groupIndex) {
+        if (isNaN(groupIndex) || !currentGroups[groupIndex] || !currentGroups[groupIndex].isNewGroup) return;
+
+        currentGroups.splice(groupIndex, 1);
+
+        const nextAdded = new Set();
+        newlyAddedStations.forEach((key) => {
+            const sepIdx = key.indexOf(':');
+            if (sepIdx === -1) return;
+            const idx = parseInt(key.slice(0, sepIdx), 10);
+            const st = key.slice(sepIdx + 1);
+            if (idx < groupIndex) nextAdded.add(`${idx}:${st}`);
+            else if (idx > groupIndex) nextAdded.add(`${idx - 1}:${st}`);
+        });
+        newlyAddedStations.clear();
+        nextAdded.forEach(k => newlyAddedStations.add(k));
+
+        closeStationFloatingDropdown();
+        closePrinterFloatingDropdown();
+        renderTable(currentGroups);
+        checkDirtyAndUpdateFooter();
+    }
+
+    function getIncompleteNewGroupReason() {
+        for (let i = 0; i < currentGroups.length; i++) {
+            const g = currentGroups[i];
+            if (!g || !g.isNewGroup) continue;
+            const stations = (Array.isArray(g.stations) ? g.stations : [g.stations])
+                .filter(s => s != null && String(s).trim() !== '');
+            if (stations.length === 0) {
+                return `Nhóm #${i + 1} chưa có station nào`;
+            }
+            const pName = String(g.printerName || '').trim();
+            if (!pName || pName === '--') {
+                return `Nhóm #${i + 1} chưa chọn máy in`;
+            }
+        }
+        return null;
     }
 
     /**
@@ -1298,11 +1403,13 @@
         const isHoldBusy = Boolean(btnSave && btnSave.dataset.holdBusy === 'true');
         const dirty = isDirtyState();
         const disabled = !dirty || isSavingChanges || isHoldBusy;
+        const incompleteReason = getIncompleteNewGroupReason();
 
         if (btnSave) {
             btnSave.style.display = 'inline-flex';
             if (!isHoldBusy) {
-                btnSave.disabled = disabled;
+                btnSave.disabled = disabled || Boolean(incompleteReason);
+                btnSave.title = incompleteReason || '';
             }
         }
         if (btnUndo) {
@@ -1398,6 +1505,14 @@
             return;
         }
 
+        const incompleteReason = getIncompleteNewGroupReason();
+        if (incompleteReason) {
+            if (typeof Toast !== 'undefined' && Toast.warning) {
+                Toast.warning('Chưa đủ thông tin nhóm mới', incompleteReason);
+            }
+            return;
+        }
+
         const btnUndo = document.getElementById('btnUndoChanges');
         isSavingChanges = true;
         if (btnUndo) btnUndo.disabled = true;
@@ -1423,6 +1538,9 @@
             const data = await res.json();
 
             if (data.success) {
+                currentGroups.forEach(g => {
+                    if (g && g.isNewGroup) delete g.isNewGroup;
+                });
                 originalGroups = JSON.parse(JSON.stringify(currentGroups));
                 newlyAddedStations.clear();
                 closeStationFloatingDropdown();
@@ -1576,6 +1694,7 @@
         const searchInput = document.getElementById('clientSearch');
         const refreshBtn = document.getElementById('btnRefreshLogs');
         const btnOpenYaml = document.getElementById('btnOpenPrintersYaml');
+        const btnAddGroup = document.getElementById('btnAddPrinterGroup');
 
         if (searchInput) {
             syncDisabledControl(searchInput, !canUseControls);
@@ -1585,6 +1704,7 @@
         }
         syncDisabledControl(refreshBtn, !canUseControls || activeRefreshOps > 0);
         syncDisabledControl(btnOpenYaml, !canUseControls || isOpeningYaml);
+        syncDisabledControl(btnAddGroup, !canUseControls || isSavingChanges);
     }
 
     function escapeHtml(str) {
