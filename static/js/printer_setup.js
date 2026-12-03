@@ -675,7 +675,7 @@
             }
 
             // 2. Bấm nút '+' ở mỗi dòng để mở station dropdown
-            const addBtn = e.target.closest('.btn-add-station');
+            const addBtn = e.target.closest('.btn-add-station:not(.btn-add-printer-group)');
             if (addBtn) {
                 e.preventDefault();
                 e.stopPropagation();
