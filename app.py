@@ -1019,7 +1019,7 @@ def fetch_mes_api_with_retry(method, url, **kwargs):
 
 
 # --- Core Application Constants & Helpers ---
-APP_VERSION = "2.4.88"
+APP_VERSION = "2.4.89"
 _SERVER_BOOT_TIME = int(time.time())
 
 def get_asset_version():
@@ -11095,7 +11095,7 @@ def update_yaml_printers_manager_content(raw_yaml: str, updated_groups: list) ->
                 extra_stations = [extra_stations]
             extra_stations = [str(s).strip() for s in extra_stations if str(s).strip()]
             if not extra_stations:
-                raise ValueError("Nhóm máy in mới phải có ít nhất 1 station")
+                continue
             extra_printer = str(extra_g.get('printerName') or '').strip()
             if not extra_printer or extra_printer == '--':
                 raise ValueError("Nhóm máy in mới chưa chọn máy in (printerName)")
@@ -11108,17 +11108,41 @@ def update_yaml_printers_manager_content(raw_yaml: str, updated_groups: list) ->
             appended_lines.append(timeout_line)
             appended_lines.append(f"{field_indent}printerName: {extra_printer}")
 
-        if groups_info:
-            insert_pos = groups_info[-1]['last_idx'] + 1
-        else:
-            net_idx = next((i for i, l in enumerate(lines) if re.match(r'^\s*networkGroups\s*:', l)), None)
-            insert_pos = (net_idx + 1) if net_idx is not None else len(lines)
-        lines[insert_pos:insert_pos] = appended_lines
+        if appended_lines:
+            if groups_info:
+                insert_pos = groups_info[-1]['last_idx'] + 1
+            else:
+                net_idx = next((i for i, l in enumerate(lines) if re.match(r'^\s*networkGroups\s*:', l)), None)
+                insert_pos = (net_idx + 1) if net_idx is not None else len(lines)
+            lines[insert_pos:insert_pos] = appended_lines
 
+    remaining_existing = len(groups_info)
     # Xử lý các nhóm từ dưới lên trên (bottom to top) để chỉ số dòng không bị lệch
     for g_idx in range(len(groups_info) - 1, -1, -1):
         g_info = groups_info[g_idx]
         new_g = updated_groups[g_idx]
+
+        new_stations = new_g.get('stations') or []
+        if isinstance(new_stations, str):
+            new_stations = [new_stations]
+        new_stations = [str(s).strip() for s in new_stations if str(s).strip()]
+
+        if not new_stations:
+            start_del = g_info['header_idx']
+            end_del = g_info['last_idx']
+            if (
+                end_del + 1 < len(lines)
+                and lines[end_del + 1].strip() == ''
+                and (
+                    start_del == 0
+                    or lines[start_del - 1].strip() == ''
+                    or re.match(r'^\s*networkGroups\s*:', lines[start_del - 1])
+                )
+            ):
+                end_del += 1
+            del lines[start_del:end_del + 1]
+            remaining_existing -= 1
+            continue
 
         # 1. Cập nhật printerName và comment máy in mặc định
         new_printer = str(new_g.get('printerName') or g_info['orig_printer_name']).strip()
@@ -11141,10 +11165,6 @@ def update_yaml_printers_manager_content(raw_yaml: str, updated_groups: list) ->
             lines[start_p:end_p+1] = p_lines
 
         # 2. Cập nhật stations
-        new_stations = new_g.get('stations') or []
-        if isinstance(new_stations, str):
-            new_stations = [new_stations]
-        new_stations = [str(s).strip() for s in new_stations if str(s).strip()]
 
         indent = "    "
         if g_info['station_lines']:
@@ -11171,6 +11191,14 @@ def update_yaml_printers_manager_content(raw_yaml: str, updated_groups: list) ->
         else:
             ins_i = g_info['header_idx'] + 1
             lines[ins_i:ins_i] = new_station_lines
+
+    if remaining_existing == 0 and not any(
+        (g.get('stations') or []) for g in updated_groups[len(groups_info):]
+    ):
+        for i, l in enumerate(lines):
+            if re.match(r'^\s*networkGroups\s*:\s*$', l):
+                lines[i] = f"{l.rstrip()} []"
+                break
 
     trailing_newline = raw_yaml.endswith('\n') or raw_yaml.endswith('\r\n')
     sep = '\r\n' if '\r\n' in raw_yaml else '\n'

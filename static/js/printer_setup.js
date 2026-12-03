@@ -639,29 +639,8 @@
                     ? currentGroups[groupIndex].stations 
                     : [currentGroups[groupIndex].stations];
 
-                const validStations = rawStations.filter(st => st != null && String(st).trim() !== '');
-                if (validStations.length <= 1) {
-                    if (typeof Toast !== 'undefined' && Toast.warning) {
-                        Toast.warning(
-                            'Không thể xóa station duy nhất',
-                            `Nhóm #${groupIndex + 1} chỉ còn 1 máy (${stationName}). Vui lòng đổi Printer Name thay vì xóa máy khỏi nhóm.`
-                        );
-                    }
-                    const row = removeBtn.closest('tr');
-                    const printerCellWrap = row ? row.querySelector('.printer-cell-wrapper') : null;
-                    if (printerCellWrap) {
-                        printerCellWrap.classList.remove('printer-cell-shake');
-                        void printerCellWrap.offsetWidth;
-                        printerCellWrap.classList.add('printer-cell-shake');
-                        printerCellWrap.addEventListener('animationend', () => {
-                            printerCellWrap.classList.remove('printer-cell-shake');
-                        }, { once: true });
-                    }
-                    return;
-                }
-
                 currentGroups[groupIndex].stations = rawStations.filter(
-                    st => String(st || '').trim() !== stationName
+                    st => st != null && String(st).trim() !== '' && String(st).trim() !== stationName
                 );
 
                 // Xóa khỏi newlyAddedStations nếu trước đó vừa thêm
@@ -1359,7 +1338,7 @@
             const stations = (Array.isArray(g.stations) ? g.stations : [g.stations])
                 .filter(s => s != null && String(s).trim() !== '');
             if (stations.length === 0) {
-                return `Nhóm #${i + 1} chưa có station nào`;
+                continue;
             }
             const pName = String(g.printerName || '').trim();
             if (!pName || pName === '--') {
@@ -1513,8 +1492,13 @@
             const data = await res.json();
 
             if (data.success) {
-                currentGroups.forEach(g => {
-                    if (g && g.isNewGroup) delete g.isNewGroup;
+                currentGroups = currentGroups.filter(g => {
+                    if (!g) return false;
+                    const sts = (Array.isArray(g.stations) ? g.stations : [g.stations])
+                        .filter(s => s != null && String(s).trim() !== '');
+                    if (sts.length === 0) return false;
+                    if (g.isNewGroup) delete g.isNewGroup;
+                    return true;
                 });
                 originalGroups = JSON.parse(JSON.stringify(currentGroups));
                 newlyAddedStations.clear();
