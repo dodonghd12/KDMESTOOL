@@ -191,6 +191,9 @@
                 <button type="button" class="kd-tab" role="tab" id="fyiTabShiftWorkDate" aria-selected="false" aria-controls="fyiPanelShiftWorkDate" tabindex="-1">
                     <span class="tab-label">Shift &amp; Work Date</span>
                 </button>
+                <button type="button" class="kd-tab" role="tab" id="fyiTabMaterialTrackingMes" aria-selected="false" aria-controls="fyiPanelMaterialTrackingMes" tabindex="-1">
+                    <span class="tab-label">Material Tracking Mes</span>
+                </button>
                 <div class="kd-tab-indicator" aria-hidden="true"></div>
             </div>
             <button type="button" class="details-modal-close" id="fyiModalCloseBtn" title="Đóng (ESC)" aria-label="Đóng hộp thoại FYI">
@@ -347,6 +350,82 @@
                                 <li><strong>Báo cáo sản lượng / Tra cứu trên MES UI:</strong> Thống kê ca/ngày lọc theo <code>collect_record.work_date</code>, <code>detail-&gt;&gt;'shift_group'</code> và <code>lot_number</code> — chọn nhầm Ca hoặc Ngày làm việc lúc đăng nhập sẽ khiến sản lượng nhảy sang ca/ngày khác và toàn bộ tem in ra mang sai mã lô.</li>
                                 <li><strong>Không bị tác động bởi Ca &amp; Ngày login:</strong> <code>kvmes.feed_record.time</code> (giờ cấp liệu thực tế), <code>kvmes.work_order.reserved_date</code> (ngày kế hoạch đơn điều động), cũng như toàn bộ cột <code>created_at</code> / <code>expiry_time</code> theo giờ hệ thống.</li>
                             </ul>
+                        </section>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Panel 4: Material Tracking Mes (Query & Download Flow) -->
+            <div class="kd-tabpanel hidden" role="tabpanel" id="fyiPanelMaterialTrackingMes" aria-labelledby="fyiTabMaterialTrackingMes" tabindex="0">
+                <div class="kd-fyi-doc">
+                    <figure class="kd-fyi-figure">
+                        <img src="{{ url_for('static', filename='img/fyi/material-tracking-mes.png') }}?v={{ version }}" alt="Giao diện Material Tracking Mes — nút Query và Download" loading="lazy">
+                        <figcaption class="kd-fyi-caption">
+                            Màn hình <strong>Material Tracking Mes</strong> trên MES UI (<code>/#/mesMaterialTracking</code>) — hai nút xử lý chính là <strong>Query</strong> (Truy vấn) và <strong>Download</strong> (Xuất Excel).
+                        </figcaption>
+                    </figure>
+
+                    <div class="kd-fyi-doc-grid">
+                        <!-- 1. Query Step 1 -->
+                        <section class="kd-fyi-section">
+                            <div class="kd-fyi-section-head">
+                                <span class="kd-fyi-step-badge">1</span>
+                                <h4 class="kd-fyi-section-title">Nút Query (Truy vấn) — Bước 1: Kiểm tra điều kiện &amp; lấy danh sách tem gốc (<code>GET /resources/materials</code>)</h4>
+                            </div>
+                            <ul class="kd-fyi-list">
+                                <li><strong>Điều kiện bắt buộc trên UI (<code>queryMaterialTracking</code>):</strong> Nếu bỏ trống <em>Product barcode</em> (<code>resourceId</code>), người dùng bắt buộc phải nhập đủ <em>Date</em> (<code>createdAfter</code> / <code>createdBefore</code>, tối đa <strong>365 ngày</strong>) và <em>Product type</em> (<code>productType</code>).</li>
+                                <li><strong>Bảng / View truy vấn (<code>ListMaterialResources</code> → <code>ListViewV3</code>):</strong> Truy vấn trên <code>kvmes.material_resource_view</code>, lọc theo <code>id</code> (<code>resourceId</code>), <code>product_type</code>, <code>product_id</code>, <code>station</code>, <code>lot_number</code>, <code>shift_group</code>, <code>created_by</code> (Operator) và <code>created_at</code> (Unix nanosecond).</li>
+                                <li><strong>Phân trang &amp; Carrier:</strong> Sắp xếp <code>ORDER BY created_at ASC</code>, phân trang mặc định <code>limit = 10</code> kèm <code>COUNT(*)</code> (<code>WithCount(true)</code>), sau đó tra thêm <code>carrier_id</code> từ bảng <code>kvmes.carrier</code> (<code>contents @&gt; ...::jsonb</code>).</li>
+                            </ul>
+                        </section>
+
+                        <!-- 2. Query Step 2 -->
+                        <section class="kd-fyi-section">
+                            <div class="kd-fyi-section-head">
+                                <span class="kd-fyi-step-badge">2</span>
+                                <h4 class="kd-fyi-section-title">Nút Query (Truy vấn) — Bước 2: Chạy song song 3 API chi tiết cho từng tem (<code>Promise.all</code>)</h4>
+                            </div>
+                            <ul class="kd-fyi-list">
+                                <li><strong>Phế phẩm (<code>GET /resources/{resourceOid}</code> → <code>GetResource</code>):</strong> Truy vấn <code>kvmes.defective_records WHERE resource_oid = &lt;oid&gt;</code>, sắp xếp theo <code>created_at ASC</code> lấy bản ghi cũ nhất (<code>oldest</code>) và mới nhất (<code>latest</code>).</li>
+                                <li><strong>Truy ngược nguyên liệu (<code>GET /material/history/resource-id/{resourceId}/productId/{productId}?type=0</code> → <code>getUsedMaterial</code>):</strong> Đọc <code>feed_records_id</code> từ <code>kvmes.material_resource</code> → tra <code>kvmes.feed_record WHERE id IN (...)</code> lấy danh sách NVL đầu vào (<code>materials → resources</code>) → tra <code>kvmes.material_resource</code> theo <code>(id, product_id)</code> lấy <code>station</code>, <code>lot_number</code>, tồn kho, <code>reprint_reason</code> → cộng dồn <code>detail-&gt;&gt;'quantity'</code> từ <code>kvmes.collect_record WHERE resource_oid IN (...)</code> ra <code>productionQuantity</code>.</li>
+                                <li><strong>Truy xuôi thành phẩm (<code>GET /material/history/resource-id/{resourceId}/productId/{productId}?type=1</code> → <code>getWhereUseMaterial</code>):</strong> Tìm các <code>feed_record.id</code> có chứa <code>(resource_id, product_id)</code> → tra <code>kvmes.batch</code> theo <code>feed_record_id</code> để gom danh sách <code>work_order</code> → tra <code>kvmes.collect_record WHERE work_order = &lt;wo&gt;</code> lấy <code>resource_oid</code> → tra <code>kvmes.material_resource WHERE oid IN (...)</code> và lọc giữ lại tem có <code>feed_records_id</code> khớp.</li>
+                                <li><strong>Mở rộng đa tầng (Lazy-load Tree):</strong> Khi người dùng bấm mở rộng 1 dòng con trong bảng <em>Material Usage</em> (<code>type=0</code>) hoặc <em>Material Used</em> (<code>type=1</code>), UI gọi lại <code>GET /material/history/...</code> cho chính dòng con đó để nạp tiếp tầng <code>level + 1</code>.</li>
+                            </ul>
+                        </section>
+
+                        <!-- 3. Download -->
+                        <section class="kd-fyi-section">
+                            <div class="kd-fyi-section-head">
+                                <span class="kd-fyi-step-badge">3</span>
+                                <h4 class="kd-fyi-section-title">Nút Download (Xuất Excel <code>.xlsx</code>) — Xử lý hoàn toàn phía trình duyệt (<code>onDownloadClicked</code>)</h4>
+                            </div>
+                            <ul class="kd-fyi-list">
+                                <li><strong>Điều kiện kích hoạt:</strong> Chỉ bật khi đã có kết quả truy vấn (<code>resourceTrackingTable.length &gt; 0</code>). Nút Download <strong>không gọi thêm API server</strong>, dùng thư viện <code>xlsx</code> (SheetJS) xuất trực tiếp dữ liệu đang giữ trong bộ nhớ trình duyệt.</li>
+                                <li><strong>Đặt tên file:</strong> Mở hộp thoại nhập tên file (mặc định <code>data</code>, chỉ nhận ký tự <code>[a-zA-Z0-9-]</code>) và xuất ra <code>&lt;fileName&gt;.xlsx</code>.</li>
+                                <li><strong>Cấu trúc sheet cho từng tem:</strong> Với mỗi tem trên trang hiện tại, tạo <strong>2 sheet</strong> (tự gắn hậu tố <code>(1)</code>, <code>(2)</code>... nếu trùng <code>resourceId</code>):
+                                    <ul>
+                                        <li><code>&lt;-&lt;resourceId&gt;</code>: Cây nguyên liệu đầu vào (<code>usedMaterials</code>).</li>
+                                        <li><code>&lt;resourceId&gt;-&gt;</code>: Cây thành phẩm đầu ra (<code>usedProducts</code>).</li>
+                                    </ul>
+                                </li>
+                                <li><strong>17 cột dữ liệu trong mỗi sheet:</strong> Dòng đầu ghi tiêu đề <code>Product barcode: ... Product ID: ...</code>, tiếp theo là header 17 cột (<code>Level</code>, <code>Production time</code>, <code>Station ID</code>, <code>Lot number</code>, <code>Operator</code>, <code>Product type</code>, <code>Product ID</code>, <code>Product barcode</code>, <code>Production quantity</code>, <code>Actual quantity</code>, <code>Expiry time</code>, <code>Product status</code>, <code>Group</code>, <code>Abnormality</code>, <code>Causes of abnormalities</code>, <code>Reprinted time</code>, <code>Bound resource user</code>) và duyệt đệ quy <code>pushData(level, nodes)</code> từ <code>level = 1</code>.</li>
+                            </ul>
+                        </section>
+
+                        <!-- 4. Lưu ý thực tế -->
+                        <section class="kd-fyi-section">
+                            <div class="kd-fyi-section-head">
+                                <span class="kd-fyi-step-badge">4</span>
+                                <h4 class="kd-fyi-section-title">Lưu ý thực tế khi đối chiếu dữ liệu Query &amp; Download</h4>
+                            </div>
+                            <div class="kd-fyi-note kd-fyi-note-warn">
+                                <strong>3 điểm quan trọng cần nhớ:</strong>
+                                <ul class="kd-fyi-list" style="margin-top: 6px; margin-bottom: 0;">
+                                    <li><strong>Chỉ xuất trang hiện tại:</strong> Nút <em>Download</em> chỉ xuất các tem đang hiển thị ở trang phân trang hiện tại (mặc định 10 tem/trang), không tự tải toàn bộ các trang khác.</li>
+                                    <li><strong>Cây nhiều tầng theo thao tác mở:</strong> Chỉ các nhánh con (<code>Level 2, 3...</code>) đã được người dùng <strong>bấm mở rộng trên giao diện</strong> trước khi tải mới xuất hiện trong file <code>.xlsx</code>; nhánh chưa mở sẽ chỉ có <code>Level 1</code>.</li>
+                                    <li><strong>Không xuất mục Phế phẩm:</strong> Phần <code>Defective Records</code> (<code>oldest</code> / <code>latest</code>) chỉ hiển thị trên giao diện web, không nằm trong 2 sheet của file Excel.</li>
+                                </ul>
+                            </div>
                         </section>
                     </div>
                 </div>
