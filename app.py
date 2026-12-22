@@ -1019,7 +1019,7 @@ def fetch_mes_api_with_retry(method, url, **kwargs):
 
 
 # --- Core Application Constants & Helpers ---
-APP_VERSION = "2.4.91"
+APP_VERSION = "2.4.92"
 _SERVER_BOOT_TIME = int(time.time())
 
 def get_asset_version():
@@ -9106,11 +9106,15 @@ def strip_accents(text):
 def clean_label_datetime_str(d_str):
     if not d_str:
         return d_str
-    m = re.search(r'(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:\s+|T|(?=\d{2}:))(\d{1,2}):(\d{1,2})[:\s]*(\d{1,2})', str(d_str))
+    s = str(d_str)
+    m = re.search(r'(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:\s+|T|(?=\d{2}:))(\d{1,2}):(\d{1,2})[:\s]*(\d{1,2})', s)
+    if not m:
+        m = re.search(r'(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\s*(\d{2}):?(\d{2}):?(\d{2})', s)
     if m:
         y, mo, d, h, mi, sec = map(int, m.groups())
-        return f"{y:04d}-{mo:02d}-{d:02d} {h:02d}:{mi:02d}:{sec:02d}"
-    return str(d_str).strip()
+        if 1 <= mo <= 12 and 1 <= d <= 31 and 0 <= h <= 23 and 0 <= mi <= 59 and 0 <= sec <= 59:
+            return f"{y:04d}-{mo:02d}-{d:02d} {h:02d}:{mi:02d}:{sec:02d}"
+    return s.strip()
 
 def parse_headerless_label(lines_list):
     """
@@ -9174,14 +9178,141 @@ def parse_headerless_label(lines_list):
     return hl_fields
 
 
-def extract_label_info(boxes_with_text, lines, full_text, final_lines=None):
-    fields = {}
+_FORM_CODE_RE = re.compile(r'^\d[A-Za-z]-\d{2}-\d{3}$')
 
-    # 1. Thuật toán phân tích vị trí không gian 2D (Spatial Layout Analysis):
-    # Rất hiệu quả cho biểu mẫu bảng 2 cột (Cột nhãn bên trái, Cột giá trị bên phải)
-    # Giúp miễn nhiễm hoàn toàn với các số hiệu form / góc tài liệu (như 2L-00-014) làm lệch dòng.
+
+def _is_valid_label_field_value(field_key, val):
+    """Kiểm tra nhanh giá trị OCR có hợp lệ về mặt ngữ nghĩa cho từng trường tem."""
+    s = str(val or '').strip()
+    if not s:
+        return False
+    low = s.lower()
+    if field_key in ('station', 'product_id', 'lot_number', 'barcode') and _FORM_CODE_RE.match(s):
+        return False
+    if field_key == 'station':
+        if 'next_station' in low or 'next station' in low:
+            return False
+        if re.match(r'^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}', s):
+            return False
+        return len(s) >= 3
+    if field_key == 'product_id':
+        if 'next_station' in low or 'next station' in low:
+            return False
+        if re.match(r'^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}', s):
+            return False
+        return len(s) >= 3
+    if field_key == 'lot_number':
+        if 'next_station' in low or 'next station' in low:
+            return False
+        if re.match(r'^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}', s):
+            return False
+        return len(s) >= 3
+    if field_key in ('production_time', 'expiry_time'):
+        return bool(re.search(r'(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})', s))
+    if field_key == 'quantity':
+        return bool(re.match(r'^\d+(?:\.\d+)?$', s))
+    if field_key == 'barcode':
+        return bool(re.match(r'^[VvEeOo][A-Za-z0-9\-_]{10,25}$', s))
+    return True
+
+
+def _finalize_label_fields(fields):
+    if fields.get('production_time'):
+        fields['production_time'] = clean_label_datetime_str(fields['production_time'])
+    if fields.get('expiry_time'):
+        fields['expiry_time'] = clean_label_datetime_str(fields['expiry_time'])
+    if fields.get('barcode'):
+        clean_b = re.sub(r'[^A-Za-z0-9]', '', fields['barcode']).upper()
+        if clean_b.startswith('O') and len(clean_b) >= 12 and clean_b[1] in 'DdBb':
+            clean_b = 'V' + clean_b[1:]
+        fields['barcode'] = clean_b
+    return fields
+
+
+def _extract_fields_from_box_block(block_boxes, label_definitions):
+    fields = {}
+    if not block_boxes:
+        return fields
+
+    heights = sorted(b.get('height', 15.0) for b in block_boxes if b.get('height', 0) > 0)
+    med_h = heights[len(heights) // 2] if heights else 15.0
+    avg_h = max(12.0, med_h)
+
+    slopes = sorted(b['slope'] for b in block_boxes if b.get('slope') is not None)
+    block_slope = slopes[len(slopes) // 2] if slopes else 0.0
+    block_slope = max(-0.35, min(0.35, block_slope))
+
+    y_tol = max(18.0, avg_h * 1.25)
+    x_overlap_tol = max(15.0, avg_h * 0.5)
+
+    for field_key, keywords, exclude_keywords in label_definitions:
+        if field_key in fields:
+            continue
+        matched_lbl = None
+        for b in block_boxes:
+            if any(k in b['norm'] for k in keywords):
+                if not any(ex in b['norm'] for ex in exclude_keywords):
+                    matched_lbl = b
+                    break
+        if not matched_lbl:
+            continue
+
+        if field_key == 'barcode':
+            bc_cands = [
+                b for b in block_boxes
+                if b != matched_lbl and b['center_y'] >= matched_lbl['min_y'] - 15
+                and _is_valid_label_field_value('barcode', b['raw_text'])
+            ]
+            if bc_cands:
+                bc_cands.sort(key=lambda b: (b['center_y'], b['min_x']))
+                fields['barcode'] = bc_cands[0]['raw_text']
+            continue
+
+        lbl_cx = matched_lbl.get('center_x', (matched_lbl['min_x'] + matched_lbl['max_x']) / 2.0)
+        cands = []
+        for b in block_boxes:
+            if b == matched_lbl:
+                continue
+            if b['min_x'] > matched_lbl['max_x'] - x_overlap_tol:
+                b_cx = b.get('center_x', (b['min_x'] + b['max_x']) / 2.0)
+                expected_y = matched_lbl['center_y'] + block_slope * (b_cx - lbl_cx)
+                dy = abs(b['center_y'] - expected_y)
+                if dy <= y_tol and _is_valid_label_field_value(field_key, b['raw_text']):
+                    cands.append((dy, b['min_x'] - matched_lbl['max_x'], b))
+        if cands:
+            cands.sort(key=lambda x: (x[0], x[1]))
+            fields[field_key] = cands[0][2]['raw_text']
+
+    if 'barcode' not in fields:
+        mes_boxes = [
+            b for b in block_boxes
+            if re.match(r'^[VvEe][A-Za-z0-9\-_]{14,25}$', b['raw_text'])
+            and _is_valid_label_field_value('barcode', b['raw_text'])
+        ]
+        if mes_boxes:
+            fields['barcode'] = mes_boxes[0]['raw_text']
+
+    return fields
+
+
+def extract_label_info(boxes_with_text, lines, full_text, final_lines=None):
+    LABEL_DEFINITIONS = [
+        ('station', ['mamay', 'station', 'machno'], ['mamaytieptheo', 'nextstation', 'tieptheo']),
+        ('next_station', ['mamaytieptheo', 'nextstation'], []),
+        ('product_id', ['masanpham', 'productid', 'partno'], []),
+        ('lot_number', ['losanxuat', 'lotnumber', 'solo', 'batch'], []),
+        ('production_time', ['ngaysanxuat', 'mfgdate', 'ngaysx'], []),
+        ('expiry_time', ['ngayhethan', 'expdate', 'handung'], []),
+        ('quantity', ['soluong', 'solurong', 'quantity', 'qty'], []),
+        ('barcode', ['mavach', 'barcode'], [])
+    ]
+
+    fields = {}
+    clean_boxes = []
+
+    # 1. Thuật toán phân tích vị trí không gian 2D (Spatial Layout Analysis) có bù độ nghiêng:
+    # Giúp miễn nhiễm với góc nghiêng khi chụp ảnh tem và tách được nhiều tem xếp chồng trên cùng ảnh.
     if boxes_with_text and len(boxes_with_text) >= 4:
-        clean_boxes = []
         for b in boxes_with_text:
             raw_t = b.get('text', '').strip()
             if not raw_t:
@@ -9189,59 +9320,46 @@ def extract_label_info(boxes_with_text, lines, full_text, final_lines=None):
             norm_t = re.sub(r'[^a-z0-9]', '', strip_accents(raw_t).lower())
             clean_boxes.append({**b, 'norm': norm_t, 'raw_text': raw_t})
 
-        LABEL_DEFINITIONS = [
-            ('station', ['mamay', 'station', 'machno'], ['mamaytieptheo', 'nextstation', 'tieptheo']),
-            ('next_station', ['mamaytieptheo', 'nextstation'], []),
-            ('product_id', ['masanpham', 'productid', 'partno'], []),
-            ('lot_number', ['losanxuat', 'lotnumber', 'solo', 'batch'], []),
-            ('production_time', ['ngaysanxuat', 'mfgdate', 'ngaysx'], []),
-            ('expiry_time', ['ngayhethan', 'expdate', 'handung'], []),
-            ('quantity', ['soluong', 'quantity', 'qty'], []),
-            ('barcode', ['mavach', 'barcode'], [])
+        heights = sorted(b.get('height', 15.0) for b in clean_boxes if b.get('height', 0) > 0)
+        avg_h = max(12.0, heights[len(heights) // 2] if heights else 15.0)
+        sep_thresh = max(80.0, avg_h * 4.0)
+
+        station_anchors = [
+            b for b in clean_boxes
+            if any(k in b['norm'] for k in ('mamay', 'station', 'machno'))
+            and not any(ex in b['norm'] for ex in ('mamaytieptheo', 'nextstation', 'tieptheo'))
         ]
+        station_anchors.sort(key=lambda b: b['min_y'])
 
-        for field_key, keywords, exclude_keywords in LABEL_DEFINITIONS:
-            if field_key in fields:
-                continue
-            matched_lbl = None
-            for b in clean_boxes:
-                if any(k in b['norm'] for k in keywords):
-                    if not any(ex in b['norm'] for ex in exclude_keywords):
-                        matched_lbl = b
-                        break
-            if not matched_lbl:
-                continue
+        dedup_anchors = []
+        for anc in station_anchors:
+            if not dedup_anchors or (anc['min_y'] - dedup_anchors[-1]['min_y']) > sep_thresh:
+                dedup_anchors.append(anc)
 
-            if field_key == 'barcode':
-                # Tìm box mã vạch nằm bên dưới hoặc cùng hàng ngang bên phải
-                bc_cands = [b for b in clean_boxes if b != matched_lbl and b['center_y'] >= matched_lbl['min_y'] - 15]
-                mes_bcs = [b for b in bc_cands if re.match(r'^[VvOo][A-Za-z0-9\-_]{10,25}$', b['raw_text'])]
-                if mes_bcs:
-                    fields['barcode'] = mes_bcs[0]['raw_text']
-                elif bc_cands:
-                    bc_cands.sort(key=lambda b: (b['center_y'], b['min_x']))
-                    fields['barcode'] = bc_cands[0]['raw_text']
-                continue
+        if len(dedup_anchors) >= 2:
+            margin_y = avg_h * 1.5
+            valid_blocks = []
+            for idx, anc in enumerate(dedup_anchors):
+                y_start = float('-inf') if idx == 0 else (anc['min_y'] - margin_y)
+                y_end = float('inf') if idx == len(dedup_anchors) - 1 else (dedup_anchors[idx + 1]['min_y'] - margin_y)
+                blk_boxes = [b for b in clean_boxes if y_start <= b['center_y'] < y_end]
+                blk_fields = _extract_fields_from_box_block(blk_boxes, LABEL_DEFINITIONS)
+                match_cnt = sum(1 for k in ['product_id', 'station', 'lot_number', 'quantity', 'production_time', 'barcode'] if k in blk_fields)
+                blk_fields['is_label'] = (match_cnt >= 2 or 'barcode' in blk_fields)
+                _finalize_label_fields(blk_fields)
+                if blk_fields['is_label']:
+                    valid_blocks.append(blk_fields)
 
-            cands = []
-            for b in clean_boxes:
-                if b == matched_lbl:
-                    continue
-                if b['min_x'] > matched_lbl['max_x'] - 15 and b['min_x'] < 620:
-                    dy = abs(b['center_y'] - matched_lbl['center_y'])
-                    if dy < 35:
-                        cands.append((dy, b))
-            if cands:
-                cands.sort(key=lambda x: x[0])
-                fields[field_key] = cands[0][1]['raw_text']
+            if len(valid_blocks) >= 2:
+                primary = dict(valid_blocks[0])
+                primary['labels'] = valid_blocks
+                return primary
+            if len(valid_blocks) == 1:
+                fields = valid_blocks[0]
+        else:
+            fields = _extract_fields_from_box_block(clean_boxes, LABEL_DEFINITIONS)
 
-        # Quét bổ sung tìm chuỗi định dạng barcode MES nếu chưa tìm thấy
-        if 'barcode' not in fields:
-            mes_boxes = [b for b in clean_boxes if re.match(r'^[Vv][A-Za-z0-9\-_]{14,25}$', b['raw_text'])]
-            if mes_boxes:
-                fields['barcode'] = mes_boxes[0]['raw_text']
-
-    # 2. Quét dựa trên các dòng văn bản đã ghép (Fallback hoặc bổ sung cho tem không theo cấu trúc bảng)
+    # 2. Quét dựa trên các dòng văn bản đã ghép (Fallback hoặc bổ sung cho tem đơn)
     for line_boxes in lines:
         line_boxes.sort(key=lambda b: b['min_x'])
         texts = [b['text'].strip() for b in line_boxes if b['text'].strip()]
@@ -9263,54 +9381,61 @@ def extract_label_info(boxes_with_text, lines, full_text, final_lines=None):
         if ('mamaytieptheo' in first_box_norm or 'nextstation' in first_box_norm) and 'next_station' not in fields:
             fields['next_station'] = val_text
         elif ('mamay' in first_box_norm or 'station' in first_box_norm or 'machno' in first_box_norm) and 'station' not in fields:
-            fields['station'] = val_text
+            if _is_valid_label_field_value('station', val_text):
+                fields['station'] = val_text
         elif ('masanpham' in first_box_norm or 'productid' in first_box_norm or 'quycach' in first_box_norm or 'partno' in first_box_norm) and 'product_id' not in fields:
-            fields['product_id'] = val_text
+            if _is_valid_label_field_value('product_id', val_text):
+                fields['product_id'] = val_text
         elif ('losanxuat' in first_box_norm or 'lotnumber' in first_box_norm or 'solo' in first_box_norm or 'batch' in first_box_norm) and 'lot_number' not in fields:
-            fields['lot_number'] = val_text
+            if _is_valid_label_field_value('lot_number', val_text):
+                fields['lot_number'] = val_text
         elif ('ngaysanxuat' in first_box_norm or 'mfgdate' in first_box_norm or 'ngaysx' in first_box_norm) and 'production_time' not in fields:
-            fields['production_time'] = val_text
+            if _is_valid_label_field_value('production_time', val_text):
+                fields['production_time'] = val_text
         elif ('ngayhethan' in first_box_norm or 'expdate' in first_box_norm or 'handung' in first_box_norm) and 'expiry_time' not in fields:
-            fields['expiry_time'] = val_text
-        elif ('soluong' in first_box_norm or 'quantity' in first_box_norm or 'qty' in first_box_norm) and 'quantity' not in fields:
-            fields['quantity'] = val_text
+            if _is_valid_label_field_value('expiry_time', val_text):
+                fields['expiry_time'] = val_text
+        elif ('soluong' in first_box_norm or 'solurong' in first_box_norm or 'quantity' in first_box_norm or 'qty' in first_box_norm) and 'quantity' not in fields:
+            if _is_valid_label_field_value('quantity', val_text):
+                fields['quantity'] = val_text
         elif ('mavach' in first_box_norm or 'barcode' in first_box_norm) and 'barcode' not in fields:
-            fields['barcode'] = val_text
+            if _is_valid_label_field_value('barcode', val_text):
+                fields['barcode'] = val_text
 
     norm_full = strip_accents(full_text)
     if 'product_id' not in fields:
-        m = re.search(r'(?:ma\s*san\s*pham|masanpham|product\s*id|part\s*no)[:\s]+([A-Za-z0-9\-_*\/]+)', norm_full)
-        if m:
+        m = re.search(r'(?:ma\s*san\s*pham|masanpham|product\s*id|part\s*no)[:\s]+([A-Za-z0-9\-_*+\/]+)', norm_full)
+        if m and _is_valid_label_field_value('product_id', m.group(1)):
             fields['product_id'] = m.group(1).upper()
 
     if 'station' not in fields:
         m = re.search(r'(?<!tiep theo\s)(?<!next_)(?<!next\s)(?:ma\s*may|mach\s*no|(?<!next_)station)[:\s]+([A-Za-z0-9\-_ ]+)', norm_full)
-        if m:
+        if m and _is_valid_label_field_value('station', m.group(1).strip()):
             fields['station'] = m.group(1).strip()
 
     if 'lot_number' not in fields:
         m = re.search(r'(?:lo\s*san\s*xuat|losanxuat|so\s*lo|lot\s*no)[:\s]+([A-Za-z0-9\-_]+)', norm_full)
-        if m:
+        if m and _is_valid_label_field_value('lot_number', m.group(1).strip()):
             fields['lot_number'] = m.group(1).strip()
 
     if 'quantity' not in fields:
-        m = re.search(r'(?:so\s*luong|soluong|quantity|qty)[:\s]+(\d+(?:\.\d+)?)', norm_full)
-        if m:
+        m = re.search(r'(?:so\s*lu?r?ong|soluong|solurong|quantity|qty)[:\s]+(\d+(?:\.\d+)?)', norm_full)
+        if m and _is_valid_label_field_value('quantity', m.group(1).strip()):
             fields['quantity'] = m.group(1).strip()
 
     if 'production_time' not in fields:
         m = re.search(r'(?:ngay\s*san\s*xuat|ngaysanxuat|mfg\s*date|ngaysx)[:\s]*([0-9\-\/: ]+)', norm_full)
-        if m:
+        if m and _is_valid_label_field_value('production_time', m.group(1).strip()):
             fields['production_time'] = m.group(1).strip()
 
     if 'expiry_time' not in fields:
         m = re.search(r'(?:ngay\s*het\s*han|ngayhethan|exp\s*date|handung)[:\s]*([0-9\-\/: ]+)', norm_full)
-        if m:
+        if m and _is_valid_label_field_value('expiry_time', m.group(1).strip()):
             fields['expiry_time'] = m.group(1).strip()
 
     if 'barcode' not in fields:
         m = re.search(r'(?:ma\s*vach|mavach|barcode)[:\s]*([A-Za-z0-9\-_]+)', norm_full)
-        if m:
+        if m and _is_valid_label_field_value('barcode', m.group(1).strip()):
             fields['barcode'] = m.group(1).strip()
 
     match_count = sum(1 for k in ['product_id', 'station', 'lot_number', 'quantity', 'production_time', 'barcode'] if k in fields)
@@ -9328,17 +9453,7 @@ def extract_label_info(boxes_with_text, lines, full_text, final_lines=None):
         else:
             fields['is_label'] = False
 
-    if fields.get('production_time'):
-        fields['production_time'] = clean_label_datetime_str(fields['production_time'])
-    if fields.get('expiry_time'):
-        fields['expiry_time'] = clean_label_datetime_str(fields['expiry_time'])
-    if fields.get('barcode'):
-        clean_b = re.sub(r'[^A-Za-z0-9]', '', fields['barcode']).upper()
-        if clean_b.startswith('O') and len(clean_b) >= 12 and clean_b[1] in 'DdBb':
-            clean_b = 'V' + clean_b[1:]
-        fields['barcode'] = clean_b
-
-    return fields
+    return _finalize_label_fields(fields)
 
 def clean_and_merge_ocr_results(result):
     """
@@ -9363,12 +9478,16 @@ def clean_and_merge_ocr_results(result):
         ys = [p[1] for p in box]
         min_x, max_x = min(xs), max(xs)
         min_y, max_y = min(ys), max(ys)
+        center_x = (min_x + max_x) / 2.0
         center_y = (min_y + max_y) / 2.0
         box_h = max_y - min_y
+        dx = (box[1][0] - box[0][0]) if len(box) >= 2 else 0.0
+        slope = ((box[1][1] - box[0][1]) / dx) if (len(box) >= 2 and dx > max(20.0, box_h * 1.2)) else None
         boxes_with_text.append({
             'min_x': min_x, 'max_x': max_x,
             'min_y': min_y, 'max_y': max_y,
-            'center_y': center_y, 'height': box_h,
+            'center_x': center_x, 'center_y': center_y,
+            'height': box_h, 'slope': slope,
             'text': text, 'score': score
         })
 
@@ -9423,8 +9542,8 @@ def clean_and_merge_ocr_results(result):
                         merged_line += txt
             prev_box = b
 
-        # Giữ lại chữ cái Unicode (Tiếng Việt), chữ số, khoảng trắng và các ký tự: -, *, _, /, :, .
-        cleaned_line = re.sub(r'[^\w\s\-*\/:\.]', '', merged_line, flags=re.UNICODE)
+        # Giữ lại chữ cái Unicode (Tiếng Việt), chữ số, khoảng trắng và các ký tự: -, *, +, _, /, :, .
+        cleaned_line = re.sub(r'[^\w\s\-*+\/:\.]', '', merged_line, flags=re.UNICODE)
         cleaned_line = re.sub(r'[ \t]+', ' ', cleaned_line).strip()
         if cleaned_line:
             final_lines.append(cleaned_line)
@@ -9578,6 +9697,9 @@ def ocr_recognize():
         elif img.mode != 'RGB':
             img = img.convert('RGB')
 
+        # Giải mã barcode trên ảnh gốc trước khi thu nhỏ (nếu độ phân giải lớn)
+        orig_direct_bcs = _decode_direct_barcodes(img) if max(img.width, img.height) > 1024 else []
+
         # Giới hạn cạnh dài tối đa 1024px để tối ưu thời gian chuẩn bị ảnh và nhận diện
         if max(img.width, img.height) > 1024:
             img.thumbnail((1024, 1024), Image.Resampling.BILINEAR)
@@ -9626,6 +9748,8 @@ def ocr_recognize():
             cur_np = np.array(cur_img)
 
             direct_bcs = _decode_direct_barcodes(cur_img)
+            if angle == 0 and orig_direct_bcs:
+                direct_bcs = list(dict.fromkeys(list(orig_direct_bcs) + list(direct_bcs)))
             result, _elapse = engine(cur_np, use_cls=False)
             full_text, lines, avg_conf, label_data = clean_and_merge_ocr_results(result)
             found_bcs = _extract_ocr_barcodes(
@@ -9658,23 +9782,38 @@ def ocr_recognize():
             best_label_data['is_label'] = True
 
         # TỰ ĐỘNG TRA CỨU BARCODE TỪ CSDL NẾU CHƯA CÓ MÃ VẠCH (Smart Database Barcode Resolution)
-        if not best_barcodes and best_label_data and (best_label_data.get('is_label') or best_score >= 4) and (not best_label_data.get('barcode') or len(best_label_data.get('barcode', '')) < 8):
-            try:
-                mr_res, mr_cols = query_material_resource_by_label_fields(best_label_data)
-                if mr_res and mr_cols and 'id' in mr_cols:
-                    resolved_bc = mr_res[0][mr_cols.index('id')]
-                    if resolved_bc:
-                        best_label_data['barcode'] = resolved_bc
-                        best_label_data['is_label'] = True
-                        best_label_data['resolved_from_db'] = True
-                        if resolved_bc not in best_barcodes:
-                            best_barcodes.insert(0, resolved_bc)
-                        if not best_full_text:
-                            best_full_text = resolved_bc
-                        if not best_lines or resolved_bc not in best_lines:
-                            best_lines.insert(0, resolved_bc)
-            except Exception as _dbe:
-                logger.warning(f"Error resolving barcode from DB in ocr_recognize: {_dbe}")
+        if best_label_data:
+            label_blocks = (
+                best_label_data['labels']
+                if isinstance(best_label_data.get('labels'), list) and best_label_data['labels']
+                else [best_label_data]
+            )
+            for blk in label_blocks:
+                blk_bc = blk.get('barcode') or ''
+                if len(blk_bc) >= 12 and blk_bc in best_barcodes:
+                    continue
+                if not (blk.get('is_label') or best_score >= 4):
+                    continue
+                try:
+                    mr_res, mr_cols = query_material_resource_by_label_fields(blk)
+                    if mr_res and mr_cols and 'id' in mr_cols:
+                        resolved_bc = mr_res[0][mr_cols.index('id')]
+                        if resolved_bc:
+                            blk['barcode'] = resolved_bc
+                            blk['is_label'] = True
+                            blk['resolved_from_db'] = True
+                            if resolved_bc not in best_barcodes:
+                                best_barcodes.append(resolved_bc)
+                            if not best_label_data.get('barcode'):
+                                best_label_data['barcode'] = resolved_bc
+                            best_label_data['is_label'] = True
+                            best_label_data['resolved_from_db'] = True
+                            if not best_full_text:
+                                best_full_text = resolved_bc
+                            if not best_lines or resolved_bc not in best_lines:
+                                best_lines.insert(0, resolved_bc)
+                except Exception as _dbe:
+                    logger.warning(f"Error resolving barcode from DB in ocr_recognize: {_dbe}")
 
         if best_barcodes:
             if not best_label_data:

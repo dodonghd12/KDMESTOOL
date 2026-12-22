@@ -9652,9 +9652,9 @@ async function processOcrImageFile(file, targetInput = null) {
         if (pctEl) pctEl.textContent = '100%';
         if (barEl) barEl.style.width = '100%';
 
-        // Giữ lại chữ cái Unicode (Tiếng Việt), chữ số, khoảng trắng và các ký tự đặc biệt: -, *, _, /, :, .
+        // Giữ lại chữ cái Unicode (Tiếng Việt), chữ số, khoảng trắng và các ký tự đặc biệt: -, *, +, _, /, :, .
         if (rawText) {
-            rawText = rawText.replace(/[^a-zA-Z0-9\u00C0-\u1EF9\-_*\/:\. \n]/g, '').trim();
+            rawText = rawText.replace(/[^a-zA-Z0-9\u00C0-\u1EF9\-_*+\/:\. \n]/g, '').trim();
         }
 
         if (!rawText) {
