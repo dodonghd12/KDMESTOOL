@@ -42,6 +42,8 @@
     let isSavingAccounts = false;
     let lastQueryTerm = '';
     let activeRoleDropdown = null;
+    let selectedDepartmentFilter = '';
+    let availableDepartments = [];
 
     // ── STANDBY PLACEHOLDER HELPERS ─────────────────────────────────────────
     function showStandbyPlaceholder() {
@@ -141,6 +143,7 @@
         }
 
         showStandbyPlaceholder();
+        initDepartmentFilterDropdown();
         initCheckAccountClientSearch();
         initSaveHoldButton();
         initUndoButton();
@@ -236,6 +239,7 @@
             // Map and initialize record objects
             allAccountRecords = (data.result || []).map(mapAccountRecord);
 
+            syncDepartmentFilterOptions();
             checkAndUpdateDirtyState();
             const clientSearchInp = document.getElementById('clientSearch');
             if (allAccountRecords.length > 0) {
@@ -285,6 +289,7 @@
         if (!query) {
             allAccountRecords = [];
             currentFilteredRecords = [];
+            syncDepartmentFilterOptions();
             checkAndUpdateDirtyState();
             showStandbyPlaceholder();
             const clientSearchInp = document.getElementById('clientSearch');
@@ -347,6 +352,7 @@
             // Map and initialize record objects
             allAccountRecords = (data.result || []).map(mapAccountRecord);
 
+            syncDepartmentFilterOptions();
             checkAndUpdateDirtyState();
             const clientSearchInp = document.getElementById('clientSearch');
             if (allAccountRecords.length > 0) {
@@ -377,6 +383,9 @@
 
         } catch (err) {
             console.error('Lỗi khi tra cứu tài khoản:', err);
+            allAccountRecords = [];
+            currentFilteredRecords = [];
+            syncDepartmentFilterOptions();
             Toast.error('Lỗi tra cứu', err.message || 'Không thể kết nối đến máy chủ');
             if (container) {
                 container.classList.remove('hidden');
@@ -404,7 +413,119 @@
         }
     }
 
-    // ── 5. CLIENT SEARCH FILTERING ──────────────────────────────────────────────
+    // ── 5. DEPARTMENT DROPDOWN & CLIENT SEARCH FILTERING ────────────────────────
+    function syncDepartmentFilterOptions() {
+        const deptSet = new Set();
+        allAccountRecords.forEach(r => {
+            const dept = String(r.department_id || '-').trim() || '-';
+            deptSet.add(dept);
+        });
+
+        availableDepartments = Array.from(deptSet).sort((a, b) => {
+            if (a === '-' && b !== '-') return 1;
+            if (b === '-' && a !== '-') return -1;
+            return a.localeCompare(b, 'vi', { sensitivity: 'base' });
+        });
+
+        const input = document.getElementById('departmentFilter');
+        const dropdown = document.getElementById('department-filter-dropdown');
+
+        if (selectedDepartmentFilter && !availableDepartments.includes(selectedDepartmentFilter)) {
+            selectedDepartmentFilter = '';
+            if (input) {
+                input.value = '';
+                input.closest('.input-box')?.classList.remove('has-value');
+            }
+        }
+
+        const hasRows = allAccountRecords.length > 0;
+        if (input) {
+            input.disabled = !hasRows;
+            if (hasRows) {
+                input.removeAttribute('disabled');
+            } else {
+                input.setAttribute('disabled', '');
+                input.value = '';
+                input.closest('.input-box')?.classList.remove('has-value');
+                selectedDepartmentFilter = '';
+                if (dropdown) dropdown.classList.remove('show');
+            }
+        }
+    }
+
+    function renderDepartmentDropdownItems() {
+        const dropdown = document.getElementById('department-filter-dropdown');
+        const input = document.getElementById('departmentFilter');
+        if (!dropdown || !input) return;
+
+        dropdown.innerHTML = '';
+        const items = ['Tất cả bộ phận', ...availableDepartments];
+
+        items.forEach(dept => {
+            const item = document.createElement('div');
+            item.className = 'dropdown-item';
+            item.textContent = dept;
+            const val = dept === 'Tất cả bộ phận' ? '' : dept;
+            item.dataset.value = val;
+
+            const isSelected = (val === '' && !selectedDepartmentFilter) || (val !== '' && val === selectedDepartmentFilter);
+            if (isSelected) {
+                item.classList.add('selected');
+            }
+
+            item.addEventListener('mousedown', (e) => {
+                e.preventDefault();
+                selectedDepartmentFilter = item.dataset.value || '';
+                input.value = selectedDepartmentFilter;
+                const box = input.closest('.input-box');
+                if (box) {
+                    box.classList.toggle('has-value', Boolean(selectedDepartmentFilter));
+                }
+                dropdown.classList.remove('show');
+                input.blur();
+                applyClientFilter();
+            });
+
+            dropdown.appendChild(item);
+        });
+    }
+
+    function initDepartmentFilterDropdown() {
+        const input = document.getElementById('departmentFilter');
+        const dropdown = document.getElementById('department-filter-dropdown');
+        if (!input || !dropdown) return;
+
+        input.disabled = true;
+        input.setAttribute('disabled', '');
+
+        input.addEventListener('click', (e) => {
+            if (input.disabled) return;
+            e.stopPropagation();
+            if (dropdown.classList.contains('show')) {
+                dropdown.classList.remove('show');
+                return;
+            }
+            renderDepartmentDropdownItems();
+            dropdown.classList.add('show');
+            window.scrollSelectedDropdownItemToTop?.(dropdown);
+        });
+
+        input.addEventListener('input', () => {
+            selectedDepartmentFilter = input.value.trim();
+            const box = input.closest('.input-box');
+            if (box) {
+                box.classList.toggle('has-value', Boolean(selectedDepartmentFilter));
+            }
+            applyClientFilter();
+        });
+
+        document.addEventListener('click', (e) => {
+            if (!input.contains(e.target) && !dropdown.contains(e.target)) {
+                dropdown.classList.remove('show');
+            }
+        });
+    }
+
     function initCheckAccountClientSearch() {
         const clientSearchInp = document.getElementById('clientSearch');
         if (!clientSearchInp) return;
@@ -437,10 +558,18 @@
         const clientSearchInp = document.getElementById('clientSearch');
         const term = clientSearchInp ? clientSearchInp.value.trim().toLowerCase() : '';
 
+        let baseRecords = allAccountRecords;
+        if (selectedDepartmentFilter) {
+            baseRecords = baseRecords.filter(item => {
+                const dept = String(item.department_id || '-').trim() || '-';
+                return dept === selectedDepartmentFilter;
+            });
+        }
+
         if (!term) {
-            currentFilteredRecords = [...allAccountRecords];
+            currentFilteredRecords = [...baseRecords];
         } else {
-            currentFilteredRecords = allAccountRecords.filter(item => {
+            currentFilteredRecords = baseRecords.filter(item => {
                 const roleNames = item.currentRoles.map(r => getRoleName(r).toLowerCase()).join(' ');
                 const isHashed = item.passwordStatus === 'hashed' && !item.passwordModified;
                 return (

@@ -13005,6 +13005,12 @@ body.theme-light .material-transfer-retry-btn.is-success {
 
     .check-kd-account .search-section .check-account-search-col,
     .check-kd-account .search-section .search-row:first-child {
+        grid-column: 1 / -1 !important;
+        width: 100% !important;
+        margin-bottom: 0 !important;
+    }
+
+    .check-kd-account .search-section .check-account-dept-col {
         grid-column: 1 / 2 !important;
         width: 100% !important;
         margin-bottom: 0 !important;
