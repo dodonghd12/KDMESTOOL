@@ -1019,7 +1019,7 @@ def fetch_mes_api_with_retry(method, url, **kwargs):
 
 
 # --- Core Application Constants & Helpers ---
-APP_VERSION = "2.4.93"
+APP_VERSION = "2.4.94"
 _SERVER_BOOT_TIME = int(time.time())
 
 def get_asset_version():
@@ -3046,6 +3046,145 @@ def fetch_same_mes_barcodes():
             'message': f'Lỗi truy vấn tem cùng MES: {str(e)}',
             'result': [],
             'columns': []
+        }), 500
+
+
+MATERIAL_LOCK_STATUS_MAP = {
+    1: 'Mở tem',
+    2: 'Khóa tem',
+    3: 'Chờ kiểm tra',
+}
+
+# Đồng bộ theo MaterialHoldReason trong gitlab/mes (mpb v0.0.25) và mui/ui/src/lang/vi.ts
+MATERIAL_HOLD_REASON_MAP = {
+    0: '-',
+    1: 'Kiểm tra không đạt',
+    2: 'Quá hạn',
+    3: 'Ngoại quan không đạt',
+    4: 'Keo chết',
+    5: 'Chiều rộng không đạt',
+    6: 'Độ dày không đạt',
+    7: 'Trọng lượng không đạt',
+    8: 'Thu cuộn không đạt',
+    9: 'Dị vật',
+    10: 'Chênh lệch bất thường',
+    11: 'Độ đảo không đạt',
+    12: 'Bị phồng',
+    13: 'Dùng sai nguyên vật liệu',
+    14: 'Khác',
+}
+
+
+def _format_ns_to_vn_datetime(ts_val):
+    if ts_val is None or ts_val == '':
+        return '-'
+    try:
+        num = int(ts_val)
+        if num <= 0:
+            return '-'
+        if num > 10_000_000_000_000_000:
+            sec = num / 1_000_000_000
+        elif num > 10_000_000_000_000:
+            sec = num / 1_000_000
+        elif num > 10_000_000_000:
+            sec = num / 1_000
+        else:
+            sec = num
+        return datetime.fromtimestamp(sec, tz=VN_TZ).strftime('%Y-%m-%d %H:%M:%S')
+    except Exception:
+        return '-'
+
+
+@app.route('/api/barcodes/lock-history', methods=['POST'])
+@login_required
+def fetch_barcode_lock_history():
+    data = request.get_json(silent=True) or {}
+    resource_id = (data.get('resource_id') or data.get('barcode_id') or data.get('id') or '').strip()
+
+    if not resource_id:
+        return jsonify({
+            'success': False,
+            'message': 'Thiếu thông tin mã Barcode ID',
+            'result': [],
+            'columns': []
+        }), 400
+
+    columns = ['status', 'updated_at', 'updated_by', 'expiry_time', 'hold_reason']
+    query = "SELECT info->'change_log' FROM kvmes.material_resource WHERE id = %s LIMIT 1;"
+
+    try:
+        rows, _ = execute_pg_select_query(query, (resource_id,))
+        if not rows:
+            return jsonify({
+                'success': True,
+                'result': [],
+                'columns': columns,
+                'barcode_id': resource_id,
+                'message': f'Không tìm thấy barcode {resource_id}'
+            })
+
+        raw_log = rows[0][0]
+        if isinstance(raw_log, str):
+            try:
+                raw_log = json.loads(raw_log)
+            except Exception:
+                raw_log = []
+
+        if not isinstance(raw_log, list) or not raw_log:
+            return jsonify({
+                'success': True,
+                'result': [],
+                'columns': columns,
+                'barcode_id': resource_id,
+                'message': f'Barcode {resource_id} chưa có lịch sử khóa tem'
+            })
+
+        formatted_rows = []
+        for entry in raw_log:
+            if not isinstance(entry, dict):
+                continue
+
+            raw_status = entry.get('status')
+            try:
+                status_int = int(raw_status)
+                status_text = MATERIAL_LOCK_STATUS_MAP.get(status_int, str(raw_status))
+            except (TypeError, ValueError):
+                status_text = str(raw_status) if raw_status is not None else '-'
+
+            updated_at_text = _format_ns_to_vn_datetime(entry.get('updated_at'))
+            updated_by_text = str(entry.get('updated_by') or '').strip() or '-'
+            expiry_time_text = _format_ns_to_vn_datetime(entry.get('expiry_time'))
+
+            raw_hr = entry.get('hold_reason')
+            if raw_hr is None or raw_hr == '':
+                hr_text = '-'
+            else:
+                try:
+                    hr_int = int(raw_hr)
+                    hr_text = MATERIAL_HOLD_REASON_MAP.get(hr_int, f'Mã lý do {hr_int}')
+                except (TypeError, ValueError):
+                    hr_text = str(raw_hr)
+
+            formatted_rows.append([
+                status_text,
+                updated_at_text,
+                updated_by_text,
+                expiry_time_text,
+                hr_text
+            ])
+
+        return jsonify({
+            'success': True,
+            'result': formatted_rows,
+            'columns': columns,
+            'barcode_id': resource_id
+        })
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'message': f'Lỗi truy vấn lịch sử khóa tem: {str(e)}',
+            'result': [],
+            'columns': columns
         }), 500
           
 @app.route('/api/barcodes/fetch-input-barcodes', methods=['POST'])

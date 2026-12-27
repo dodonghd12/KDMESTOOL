@@ -947,6 +947,7 @@ function enhanceContextMenu() {
         'mesTracking': 'account_tree',
         'checkBarcodeTransfer': 'local_shipping',
         'checkBarcodeExtendDateTime': 'update',
+        'viewBarcodeLockHistory': 'lock_clock',
         'fetchOriginalInfo': 'info',
         'getPrdeba': 'dataset',
         'getPrdebb': 'dataset',
@@ -3189,6 +3190,10 @@ function updateContextMenu() {
         if (EXCLUDED_REPRINT_PRODUCT_TYPES.includes(prodType)) {
             barcodeActions = barcodeActions.filter(action => action !== 'reprintLabelPdf');
         }
+        const rowStatus = String(selectedRowData?.status ?? '').trim();
+        if (rowStatus === '2') {
+            barcodeActions.push('viewBarcodeLockHistory');
+        }
     }
 
     const menuConfig = {
@@ -3360,6 +3365,9 @@ function handleContextMenuAction(e) {
             break;
         case 'checkBarcodeExtendDateTime':
             if (typeof checkBarcodeExtendDateTime === 'function') checkBarcodeExtendDateTime(rowData);
+            break;
+        case 'viewBarcodeLockHistory':
+            if (typeof openOutputTable === 'function') openOutputTable('barcodeLockHistory', rowData);
             break;
         case 'fetchOriginalInfo':
             if (typeof openOutputTable === 'function') openOutputTable('fetchOriginalInfoByBarcode', rowData);
@@ -3970,6 +3978,35 @@ async function fetchOriginalInfoByBarcode(id = null, product_type = null) {
 
     } catch (err) {
         console.error('Error fetching original info:', err);
+    }
+}
+
+async function fetchBarcodeLockHistory(id = null) {
+    const resource_id = id || (selectedRowData ? (selectedRowData['id'] || selectedRowData['Barcode ID'] || selectedRowData['barcode_id']) : null);
+    if (!resource_id) {
+        Toast.warning('Cảnh báo', 'Chưa chọn mã barcode để tra cứu.');
+        return;
+    }
+
+    try {
+        const data = await apiFetch('/api/barcodes/lock-history', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ resource_id })
+        });
+
+        if (data && data.success && data.result && data.result.length > 0) {
+            outputBarcodeRawData = data.result;
+            outputBarcodeColumns = data.columns;
+            currentOutputTableType = 'barcodeLockHistory';
+            renderOutputBarcodeTable(outputBarcodeRawData, outputBarcodeColumns);
+            Toast.success('Thành công', `Tải thành công ${data.result.length} dòng lịch sử khóa tem (${resource_id}).`);
+        } else {
+            renderOutputBarcodeTable([], data?.columns || []);
+            Toast.warning('Không có dữ liệu', (data && data.message) ? data.message : 'Không có lịch sử khóa tem');
+        }
+    } catch (err) {
+        console.error('Error fetching barcode lock history:', err);
     }
 }
 
@@ -7784,6 +7821,10 @@ function openOutputTable(type, rowData = null) {
         const barcodeId = dataObj.id || dataObj['Barcode ID'] || dataObj.barcode_id || '';
         if (outputHeaderContentEl) outputHeaderContentEl.textContent = `Danh sách tem cùng MES (${barcodeId})`;
         fetchSameMesBarcodes(barcodeId);
+    } else if (type === 'barcodeLockHistory') {
+        const barcodeId = dataObj.id || dataObj['Barcode ID'] || dataObj.barcode_id || '';
+        if (outputHeaderContentEl) outputHeaderContentEl.textContent = `Lịch sử khóa tem (${barcodeId})`;
+        fetchBarcodeLockHistory(barcodeId);
     } else if (type === 'fetchOriginalInfoByBarcode') {
         if (outputHeaderContentEl) outputHeaderContentEl.textContent = 'Thông tin gốc của barcode';
         fetchOriginalInfoByBarcode(dataObj.id, dataObj.product_type);
