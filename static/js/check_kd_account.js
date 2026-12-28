@@ -22,10 +22,13 @@
         { id: 6, name: "Nhân viên QLCL" },
         { id: 7, name: "Nhân viên thao tác" },
         { id: 8, name: "Nhân viên vận chuyển" },
+        { id: 9, name: "Nhân viên IE" },
+        { id: 10, name: "Nhân viên khai phá" },
+        { id: 11, name: "Nhân viên kiểm tra" },
         { id: 12, name: "Nhân viên Vi tính" }
     ];
 
-    const ALL_ALLOWED_ROLE_IDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 12];
+    const ALL_ALLOWED_ROLE_IDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     const ROLE_MAP = {};
     ROLE_DEFINITIONS.forEach(r => { ROLE_MAP[r.id] = r.name; });
 
