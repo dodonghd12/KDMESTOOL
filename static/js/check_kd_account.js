@@ -783,14 +783,10 @@
                         renderTableBody();
                     };
 
-                    if (typeof window.ensureAccountSecurityUnlocked === 'function') {
-                        window.ensureAccountSecurityUnlocked(startEdit);
-                    } else {
-                        startEdit();
-                    }
+                    startEdit();
                 };
 
-                // Double Click: Enter Edit Mode when revealed (Guarded by Security Gate)
+                // Double Click: Enter Edit Mode when revealed
                 pwdSpan.addEventListener('dblclick', (e) => {
                     e.stopPropagation();
                     if (acc.isRevealed) {
@@ -860,15 +856,7 @@
 
                 btnAdd.addEventListener('click', (e) => {
                     e.stopPropagation();
-                    const openRoleDropdownAction = () => {
-                        showRoleSelectDropdown(btnAdd, acc, missingRoles);
-                    };
-
-                    if (typeof window.ensureAccountSecurityUnlocked === 'function') {
-                        window.ensureAccountSecurityUnlocked(openRoleDropdownAction);
-                    } else {
-                        openRoleDropdownAction();
-                    }
+                    showRoleSelectDropdown(btnAdd, acc, missingRoles);
                 });
 
                 roleContainer.appendChild(btnAdd);
@@ -879,7 +867,7 @@
                 const badge = document.createElement('span');
                 badge.style.cssText = 'display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; background: rgba(192, 132, 252, 0.12); color: #c084fc; border: 1px solid rgba(192, 132, 252, 0.3); font-size: 12px; font-weight: 600; line-height: 1.3; transition: all 0.15s;';
 
-                // Nút x nhỏ bên trái (Pixel-perfect centered SVG, Guarded by Security Gate)
+                // Nút x nhỏ bên trái (Pixel-perfect centered SVG)
                 const btnRemove = document.createElement('span');
                 btnRemove.title = `Xóa quyền "${getRoleName(roleId)}"`;
                 btnRemove.style.cssText = 'cursor: pointer; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: rgba(239, 68, 68, 0.25); color: #f87171; box-sizing: border-box; flex-shrink: 0; transition: all 0.15s; padding: 0;';
@@ -898,17 +886,9 @@
 
                 btnRemove.addEventListener('click', (e) => {
                     e.stopPropagation();
-                    const removeRoleAction = () => {
-                        acc.currentRoles = acc.currentRoles.filter(r => r !== roleId);
-                        checkAndUpdateDirtyState();
-                        renderTableBody();
-                    };
-
-                    if (typeof window.ensureAccountSecurityUnlocked === 'function') {
-                        window.ensureAccountSecurityUnlocked(removeRoleAction);
-                    } else {
-                        removeRoleAction();
-                    }
+                    acc.currentRoles = acc.currentRoles.filter(r => r !== roleId);
+                    checkAndUpdateDirtyState();
+                    renderTableBody();
                 });
 
                 const roleText = document.createElement('span');
