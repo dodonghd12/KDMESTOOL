@@ -1038,7 +1038,7 @@ def fetch_mes_api_with_retry(method, url, **kwargs):
 
 
 # --- Core Application Constants & Helpers ---
-APP_VERSION = "2.4.97"
+APP_VERSION = "2.4.98"
 _SERVER_BOOT_TIME = int(time.time())
 
 def get_asset_version():
@@ -5324,6 +5324,15 @@ def fetch_commit_gitlab():
     project_id = get_gitlab_project_id(product_type)
     session['current_gitlab_project_id'] = project_id
 
+    now = time.time()
+    rec_neg_key = (project_id, recipe_id)
+    yaml_neg_key = (project_id, recipe_id, product_type)
+    with _recipe_cache_lock:
+        rec_exp = _recipe_not_found_cache.get(rec_neg_key)
+        yaml_exp = _yaml_not_found_cache.get(yaml_neg_key)
+        if (rec_exp and now < rec_exp) or (yaml_exp and now < yaml_exp):
+            return jsonify({'success': False, 'message': f'Không tìm thấy file YAML (hoặc lịch sử commit) cho quy cách {recipe_id} trên GitLab'})
+
     s = get_gitlab_session()
 
     variants = get_recipe_id_variants(recipe_id)
@@ -5331,50 +5340,90 @@ def fetch_commit_gitlab():
     clean_id = sorted_variants[0] if sorted_variants else recipe_id.replace('.yaml', '').strip()
 
     try:
-        # Step 1: Resolve the yaml file path in GitLab (using tree subfolders, fast parallel HEAD & cache)
-        path = resolve_recipe_path(project_id, recipe_id, product_type)
-        commits = []
+        # Step 1: Fast cache + parallel HEAD only (avoid duplicate sequential searches)
+        path = resolve_recipe_path(project_id, recipe_id, product_type, include_fallbacks=False)
+        fallback_commits = []
 
         if not path:
-            # Fallback for deleted or moved files using commit search (fast 1.5s, no timeout)
-            for v in sorted_variants:
-                try:
-                    sr_resp = s.get(
-                        f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/search',
-                        params={'scope': 'commits', 'search': v},
-                        timeout=5
-                    )
-                    if sr_resp.ok and isinstance(sr_resp.json(), list) and len(sr_resp.json()) > 0:
-                        commits = sr_resp.json()
-                        for sc in commits[:3]:
-                            cid = sc.get('id', '')
-                            df_resp = s.get(
-                                f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/commits/{cid}/diff',
-                                timeout=3
-                            )
-                            if df_resp.ok and isinstance(df_resp.json(), list):
-                                for d in df_resp.json():
-                                    op = d.get('old_path', '')
-                                    np = d.get('new_path', '')
-                                    for var in variants:
-                                        if var in op or var in np:
-                                            path = op if var in op else np
-                                            break
-                            if path:
-                                break
-                        break
-                except Exception:
-                    pass
+            def _fallback_commit_search():
+                found_path = None
+                found_commits = []
+                for v in sorted_variants:
+                    try:
+                        sr_resp = s.get(
+                            f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/search',
+                            params={'scope': 'commits', 'search': v},
+                            timeout=3.5
+                        )
+                        if sr_resp.ok and isinstance(sr_resp.json(), list) and len(sr_resp.json()) > 0:
+                            found_commits = sr_resp.json()
+                            for sc in found_commits[:3]:
+                                cid = sc.get('id', '')
+                                if not cid:
+                                    continue
+                                df_resp = s.get(
+                                    f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/commits/{cid}/diff',
+                                    timeout=3.0
+                                )
+                                if df_resp.ok and isinstance(df_resp.json(), list):
+                                    for d in df_resp.json():
+                                        op = d.get('old_path', '')
+                                        np = d.get('new_path', '')
+                                        for var in variants:
+                                            if var in op or var in np:
+                                                found_path = op if var in op else np
+                                                break
+                                    if found_path:
+                                        break
+                            break
+                    except Exception as _fcs_err:
+                        logger.debug(f"Fallback commit search failed for {v}: {_fcs_err}")
+                return found_path, found_commits
 
-        if not path and not commits:
+            def _fallback_blob_search():
+                try:
+                    res = s.get(
+                        f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/search',
+                        params={'scope': 'blobs', 'search': clean_id},
+                        timeout=3.5
+                    )
+                    if res.ok and isinstance(res.json(), list):
+                        for item in res.json():
+                            item_path = item.get('path', '')
+                            if any(var in item_path for var in variants):
+                                return item_path, []
+                except Exception as _fbs_err:
+                    logger.debug(f"Fallback blob search failed for {clean_id}: {_fbs_err}")
+                return None, []
+
+            with ThreadPoolExecutor(max_workers=2) as fb_pool:
+                f_cs = fb_pool.submit(_fallback_commit_search)
+                f_bs = fb_pool.submit(_fallback_blob_search)
+                cs_path, cs_commits = f_cs.result()
+                bs_path, _ = f_bs.result()
+                path = cs_path or bs_path
+                fallback_commits = cs_commits
+                if path:
+                    with _recipe_cache_lock:
+                        _recipe_path_cache[rec_neg_key] = path
+                        _recipe_not_found_cache.pop(rec_neg_key, None)
+                        _yaml_not_found_cache.pop(yaml_neg_key, None)
+                        for v in variants:
+                            _recipe_path_cache[(project_id, v)] = path
+
+        if not path and not fallback_commits:
+            exp = time.time() + _RECIPE_NOT_FOUND_TTL
+            with _recipe_cache_lock:
+                _recipe_not_found_cache[rec_neg_key] = exp
+                _yaml_not_found_cache[yaml_neg_key] = exp
             return jsonify({'success': False, 'message': f'Không tìm thấy file YAML (hoặc lịch sử commit) cho quy cách {recipe_id} trên GitLab'})
 
-        if not path and commits:
+        if not path and fallback_commits:
             path = f'yamls/{clean_id}.yaml'
 
         encoded_path = path.replace('/', '%2F')
 
-        # Step 2: Fetch commit history (Blame + Commit search in parallel to capture all commits)
+        # Step 2: Fetch commit history (Blame + Commit search in parallel, reusing fallback_commits if already fetched)
         seen_commit_ids = set()
         commits = []
         c_clean_key = (project_id, recipe_id.replace('.yaml', '').strip().replace('*', '_'))
@@ -5397,11 +5446,13 @@ def fetch_commit_gitlab():
                             c = b_entry.get('commit', {})
                             if c.get('id'):
                                 b_list.append(c)
-                except Exception:
-                    pass
+                except Exception as _blame_err:
+                    logger.debug(f"Blame fetch failed for {path}: {_blame_err}")
                 return b_list
 
             def get_search_commits():
+                if fallback_commits:
+                    return fallback_commits
                 s_list = []
                 for v in sorted_variants:
                     try:
@@ -5413,8 +5464,8 @@ def fetch_commit_gitlab():
                         if sr_resp.ok and isinstance(sr_resp.json(), list) and len(sr_resp.json()) > 0:
                             s_list.extend(sr_resp.json())
                             break
-                    except Exception:
-                        pass
+                    except Exception as _sc2_err:
+                        logger.debug(f"Search commits failed for {v}: {_sc2_err}")
                 return s_list
 
             with ThreadPoolExecutor(max_workers=2) as ex:
@@ -5845,8 +5896,10 @@ def fetch_yaml_content():
                         break
 
         if not path:
+            exp = time.time() + _RECIPE_NOT_FOUND_TTL
             with _recipe_cache_lock:
-                _yaml_not_found_cache[yaml_neg_key] = time.time() + _RECIPE_NOT_FOUND_TTL
+                _yaml_not_found_cache[yaml_neg_key] = exp
+                _recipe_not_found_cache[(project_id, recipe_id)] = exp
             return jsonify({'success': False, 'message': 'Không tìm thấy file yaml ở gitlab'})
 
         encoded_path = path.replace('/', '%2F')
