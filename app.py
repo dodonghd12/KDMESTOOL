@@ -48,7 +48,10 @@ logger = logging.getLogger(__name__)
 _gitlab_session = None
 _gitlab_session_lock = threading.Lock()
 _recipe_path_cache = {}
+_recipe_not_found_cache = {}
+_yaml_not_found_cache = {}
 _recipe_cache_lock = threading.Lock()
+_RECIPE_NOT_FOUND_TTL = 180
 _tree_subfolders_cache = {}
 _tree_subfolders_cache_timestamps = {}
 _tree_subfolders_lock = threading.Lock()
@@ -733,11 +736,16 @@ def get_recipe_id_variants(recipe_id: str) -> list:
         variants.append(sanitized)
     return variants
 
-def resolve_recipe_path(project_id: int, recipe_id: str, product_type: str = '') -> Optional[str]:
+def resolve_recipe_path(project_id: int, recipe_id: str, product_type: str = '', include_fallbacks: bool = True) -> Optional[str]:
     cache_key = (project_id, recipe_id)
+    now = time.time()
     with _recipe_cache_lock:
         if cache_key in _recipe_path_cache:
             return _recipe_path_cache[cache_key]
+        if include_fallbacks:
+            exp = _recipe_not_found_cache.get(cache_key)
+            if exp and now < exp:
+                return None
 
     s = get_gitlab_session()
     variants = get_recipe_id_variants(recipe_id)
@@ -753,8 +761,10 @@ def resolve_recipe_path(project_id: int, recipe_id: str, product_type: str = '')
 
     subdirs = []
     if pt_folder:
-        for pfx in [f'yamls/{pt_folder}/KV/KV2', f'yamls/{pt_folder}/KV']:
-            subdirs.extend(get_repository_tree_subfolders(project_id, pfx))
+        prefixes = [f'yamls/{pt_folder}/KV/KV2', f'yamls/{pt_folder}/KV']
+        with ThreadPoolExecutor(max_workers=2) as sub_pool:
+            for res_list in sub_pool.map(lambda pfx: get_repository_tree_subfolders(project_id, pfx), prefixes):
+                subdirs.extend(res_list)
 
     for v in sorted_variants:
         if pt_folder:
@@ -765,13 +775,9 @@ def resolve_recipe_path(project_id: int, recipe_id: str, product_type: str = '')
                     seen_cand.add(p_sub)
             for prefix in [f'yamls/{pt_folder}/KV/KV2', f'yamls/{pt_folder}/KV', f'yamls/{pt_folder}']:
                 p1 = f'{prefix}/{v}.yaml'
-                p2 = f'{prefix}/{v}'
                 if p1 not in seen_cand:
                     candidate_paths.append(p1)
                     seen_cand.add(p1)
-                if p2 not in seen_cand:
-                    candidate_paths.append(p2)
-                    seen_cand.add(p2)
         p3 = f'yamls/{v}.yaml'
         if p3 not in seen_cand:
             candidate_paths.append(p3)
@@ -784,7 +790,8 @@ def resolve_recipe_path(project_id: int, recipe_id: str, product_type: str = '')
             head_url = f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/files/{enc}'
             r = s.head(head_url, params={'ref': 'master'}, timeout=2.5)
             return cand, r.status_code
-        except Exception:
+        except Exception as _head_err:
+            logger.debug(f"HEAD check failed for {cand}: {_head_err}")
             return cand, 500
 
     if candidate_paths:
@@ -795,64 +802,76 @@ def resolve_recipe_path(project_id: int, recipe_id: str, product_type: str = '')
                 if status_code == 200:
                     with _recipe_cache_lock:
                         _recipe_path_cache[cache_key] = cand
+                        _recipe_not_found_cache.pop(cache_key, None)
                         for v in variants:
                             _recipe_path_cache[(project_id, v)] = cand
                     return cand
 
-    # 2. Fallback to commit search to discover historical / moved file path
-    clean_id = sorted_variants[0]
-    try:
-        sr_resp = s.get(
-            f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/search',
-            params={'scope': 'commits', 'search': clean_id},
-            timeout=5
-        )
-        if sr_resp.ok and isinstance(sr_resp.json(), list) and len(sr_resp.json()) > 0:
-            for sc in sr_resp.json()[:3]:
-                cid = sc.get('id', '')
-                df_resp = s.get(
-                    f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/commits/{cid}/diff',
-                    timeout=3
-                )
-                if df_resp.ok and isinstance(df_resp.json(), list):
-                    for d in df_resp.json():
-                        op = d.get('old_path', '')
-                        np = d.get('new_path', '')
-                        for var in variants:
-                            if var in op or var in np:
-                                matched_path = op if var in op else np
-                                with _recipe_cache_lock:
-                                    _recipe_path_cache[cache_key] = matched_path
-                                    for v in variants:
-                                        _recipe_path_cache[(project_id, v)] = matched_path
-                                return matched_path
-    except Exception:
-        pass
+    if not include_fallbacks:
+        return None
 
-    # 3. Final fallback to blob search only if direct checks and commit search failed
-    for v in sorted_variants[:1]:
+    # 2. Run commit search & blob search in parallel for moved / historical files
+    clean_id = sorted_variants[0]
+
+    def _search_commits():
+        try:
+            sr_resp = s.get(
+                f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/search',
+                params={'scope': 'commits', 'search': clean_id},
+                timeout=4.0
+            )
+            if sr_resp.ok and isinstance(sr_resp.json(), list):
+                for sc in sr_resp.json()[:3]:
+                    cid = sc.get('id', '')
+                    if not cid:
+                        continue
+                    df_resp = s.get(
+                        f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/commits/{cid}/diff',
+                        timeout=3.0
+                    )
+                    if df_resp.ok and isinstance(df_resp.json(), list):
+                        for d in df_resp.json():
+                            op = d.get('old_path', '')
+                            np = d.get('new_path', '')
+                            for var in variants:
+                                if var in op or var in np:
+                                    return op if var in op else np
+        except Exception as _sc_err:
+            logger.debug(f"Commit search failed for {clean_id}: {_sc_err}")
+        return None
+
+    def _search_blobs():
         try:
             search_url = f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/search'
-            res = s.get(search_url, params={'scope': 'blobs', 'search': v}, timeout=6)
+            res = s.get(search_url, params={'scope': 'blobs', 'search': clean_id}, timeout=4.0)
             if res.ok:
                 data = res.json()
                 if data and isinstance(data, list):
                     for item in data:
                         item_path = item.get('path', '')
                         if any(var in item_path for var in variants):
-                            with _recipe_cache_lock:
-                                _recipe_path_cache[cache_key] = item_path
-                                for var in variants:
-                                    _recipe_path_cache[(project_id, var)] = item_path
                             return item_path
                     fallback_path = data[0].get('path', '')
                     if fallback_path:
-                        with _recipe_cache_lock:
-                            _recipe_path_cache[cache_key] = fallback_path
                         return fallback_path
-        except Exception:
-            pass
+        except Exception as _sb_err:
+            logger.debug(f"Blob search failed for {clean_id}: {_sb_err}")
+        return None
 
+    with ThreadPoolExecutor(max_workers=2) as fb_pool:
+        fb_futures = [fb_pool.submit(_search_commits), fb_pool.submit(_search_blobs)]
+        for fut in as_completed(fb_futures):
+            found_path = fut.result()
+            if found_path:
+                with _recipe_cache_lock:
+                    _recipe_path_cache[cache_key] = found_path
+                    _recipe_not_found_cache.pop(cache_key, None)
+                    for v in variants:
+                        _recipe_path_cache[(project_id, v)] = found_path
+                return found_path
+
+    with _recipe_cache_lock:
+        _recipe_not_found_cache[cache_key] = time.time() + _RECIPE_NOT_FOUND_TTL
     return None
 def json_serial_fallback(obj):
     if isinstance(obj, Decimal):
@@ -1019,7 +1038,7 @@ def fetch_mes_api_with_retry(method, url, **kwargs):
 
 
 # --- Core Application Constants & Helpers ---
-APP_VERSION = "2.4.96"
+APP_VERSION = "2.4.97"
 _SERVER_BOOT_TIME = int(time.time())
 
 def get_asset_version():
@@ -5700,20 +5719,29 @@ def fetch_yaml_content():
         return jsonify({'success': False, 'message': 'Thiếu recipe_id hoặc product_type'})
 
     project_id = get_gitlab_project_id(product_type)
+    yaml_neg_key = (project_id, recipe_id, product_type)
+    with _recipe_cache_lock:
+        neg_exp = _yaml_not_found_cache.get(yaml_neg_key)
+        if neg_exp and time.time() < neg_exp:
+            return jsonify({'success': False, 'message': 'Không tìm thấy file yaml ở gitlab'})
+
     s = get_gitlab_session()
 
     try:
-        path = resolve_recipe_path(project_id, recipe_id, product_type)
+        path = resolve_recipe_path(project_id, recipe_id, product_type, include_fallbacks=False)
         is_historical = False
         target_ref = 'master'
+        prefetched_content = None
 
         if not path:
-            # Fallback for deleted or renamed files: search commit history across variants
+            # Single parallel fallback wave: blob search + commit search + candidate path history
             variants = get_recipe_id_variants(recipe_id)
+            sorted_variants = sorted(variants, key=lambda v: any(c in v for c in '*+ ?<>:'), reverse=False)
+            clean_id = sorted_variants[0] if sorted_variants else recipe_id
             candidate_paths = []
             seen_cand = set()
             pt_folder = product_type.lower().replace(' ', '_').replace('-', '_') if product_type else ''
-            for v in variants:
+            for v in sorted_variants:
                 if pt_folder:
                     for prefix in [f'yamls/{pt_folder}/KV/KV2', f'yamls/{pt_folder}/KV', f'yamls/{pt_folder}']:
                         p = f'{prefix}/{v}.yaml'
@@ -5725,15 +5753,14 @@ def fetch_yaml_content():
                     candidate_paths.append(p_root)
                     seen_cand.add(p_root)
 
-            historical_commit = None
-            for cand in candidate_paths:
+            def _check_cand_history(cand):
                 try:
                     c_resp = s.get(
                         f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/commits',
-                        params={'path': cand, 'ref_name': 'master', 'per_page': 20},
-                        timeout=12
+                        params={'path': cand, 'ref_name': 'master', 'per_page': 5},
+                        timeout=4.5
                     )
-                    if c_resp.status_code == 200 and isinstance(c_resp.json(), list) and len(c_resp.json()) > 0:
+                    if c_resp.status_code == 200 and isinstance(c_resp.json(), list):
                         enc = cand.replace('/', '%2F')
                         for c in c_resp.json():
                             cid = c.get('id')
@@ -5742,110 +5769,134 @@ def fetch_yaml_content():
                             test_r = s.get(
                                 f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/files/{enc}/raw',
                                 params={'ref': cid},
-                                timeout=6
+                                timeout=4.0
                             )
                             if test_r.status_code == 200 and test_r.text.strip():
-                                path = cand
-                                historical_commit = cid
-                                is_historical = True
-                                break
-                    if path:
-                        break
-                except Exception:
-                    pass
+                                return cand, True, cid, test_r.text
+                except Exception as _hist_err:
+                    logger.debug(f"Candidate commit history failed for {cand}: {_hist_err}")
+                return None
 
-            if not path:
-                # Try commit search if candidate paths didn't find it
-                for v in variants:
-                    try:
-                        sr_resp = s.get(
-                            f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/search',
-                            params={'scope': 'commits', 'search': v},
-                            timeout=10
-                        )
-                        if sr_resp.ok and isinstance(sr_resp.json(), list) and len(sr_resp.json()) > 0:
-                            for sc in sr_resp.json()[:5]:
-                                cid = sc.get('id')
-                                df_resp = s.get(
-                                    f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/commits/{cid}/diff',
-                                    timeout=6
-                                )
-                                if df_resp.ok and isinstance(df_resp.json(), list):
-                                    for d in df_resp.json():
-                                        op = d.get('old_path', '')
-                                        np = d.get('new_path', '')
-                                        matched_p = op if any(var in op for var in variants) else (np if any(var in np for var in variants) else None)
-                                        if matched_p:
-                                            enc = matched_p.replace('/', '%2F')
-                                            test_r = s.get(
-                                                f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/files/{enc}/raw',
-                                                params={'ref': cid},
-                                                timeout=6
-                                            )
-                                            if test_r.status_code == 200 and test_r.text.strip():
-                                                path = matched_p
-                                                historical_commit = cid
-                                                is_historical = True
-                                                break
-                                if path:
-                                    break
-                    except Exception:
-                        pass
-                    if path:
-                        break
+            def _check_blob_search():
+                try:
+                    res = s.get(
+                        f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/search',
+                        params={'scope': 'blobs', 'search': clean_id},
+                        timeout=4.0
+                    )
+                    if res.ok and isinstance(res.json(), list):
+                        for item in res.json():
+                            item_path = item.get('path', '')
+                            if any(var in item_path for var in variants):
+                                return item_path, False, 'master', None
+                except Exception as _bs_err:
+                    logger.debug(f"YAML blob search failed for {clean_id}: {_bs_err}")
+                return None
 
-            if historical_commit:
-                target_ref = historical_commit
+            def _check_commit_search():
+                try:
+                    sr_resp = s.get(
+                        f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/search',
+                        params={'scope': 'commits', 'search': clean_id},
+                        timeout=4.0
+                    )
+                    if sr_resp.ok and isinstance(sr_resp.json(), list):
+                        for sc in sr_resp.json()[:3]:
+                            cid = sc.get('id')
+                            if not cid:
+                                continue
+                            df_resp = s.get(
+                                f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/commits/{cid}/diff',
+                                timeout=3.5
+                            )
+                            if df_resp.ok and isinstance(df_resp.json(), list):
+                                for d in df_resp.json():
+                                    op = d.get('old_path', '')
+                                    np = d.get('new_path', '')
+                                    matched_p = op if any(var in op for var in variants) else (np if any(var in np for var in variants) else None)
+                                    if matched_p:
+                                        enc = matched_p.replace('/', '%2F')
+                                        test_r = s.get(
+                                            f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/files/{enc}/raw',
+                                            params={'ref': cid},
+                                            timeout=4.0
+                                        )
+                                        if test_r.status_code == 200 and test_r.text.strip():
+                                            return matched_p, True, cid, test_r.text
+                except Exception as _cs_err:
+                    logger.debug(f"YAML commit search failed for {clean_id}: {_cs_err}")
+                return None
+
+            tasks = [_check_blob_search, _check_commit_search] + [
+                (lambda c=cand: _check_cand_history(c)) for cand in candidate_paths
+            ]
+            with ThreadPoolExecutor(max_workers=min(len(tasks), 8)) as fb_pool:
+                fb_futures = [fb_pool.submit(fn) for fn in tasks]
+                for fut in as_completed(fb_futures):
+                    res_hit = fut.result()
+                    if res_hit:
+                        path, is_historical, target_ref, prefetched_content = res_hit
+                        if not is_historical:
+                            with _recipe_cache_lock:
+                                _recipe_path_cache[(project_id, recipe_id)] = path
+                                _recipe_not_found_cache.pop((project_id, recipe_id), None)
+                                for v in variants:
+                                    _recipe_path_cache[(project_id, v)] = path
+                        break
 
         if not path:
+            with _recipe_cache_lock:
+                _yaml_not_found_cache[yaml_neg_key] = time.time() + _RECIPE_NOT_FOUND_TTL
             return jsonify({'success': False, 'message': 'Không tìm thấy file yaml ở gitlab'})
 
         encoded_path = path.replace('/', '%2F')
 
-        # Try raw endpoint directly for maximum speed
-        raw_url = f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/files/{encoded_path}/raw'
-        raw_response = s.get(raw_url, params={'ref': target_ref}, timeout=10)
-        
         file_name = os.path.basename(path)
         last_commit_id = target_ref if is_historical else ''
         content_decoded = ''
 
-        if raw_response.status_code == 200:
-            content_decoded = raw_response.text
+        if prefetched_content is not None:
+            content_decoded = prefetched_content
         else:
-            file_url = f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/files/{encoded_path}'
-            file_response = s.get(file_url, params={'ref': target_ref}, timeout=10)
-            if file_response.status_code == 200:
-                file_data = file_response.json()
-                if not file_data:
-                    return jsonify({'success': False, 'message': 'Không tìm thấy nội dung file yaml'})
-                content_b64 = file_data.get('content', '')
-                if not content_b64:
-                    return jsonify({'success': False, 'message': 'File yaml không có nội dung'})
-                content_decoded = base64.b64decode(content_b64).decode('utf-8')
-                file_name = file_data.get('file_name', file_name)
-                last_commit_id = file_data.get('last_commit_id', last_commit_id)
+            # Try raw endpoint directly for maximum speed
+            raw_url = f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/files/{encoded_path}/raw'
+            raw_response = s.get(raw_url, params={'ref': target_ref}, timeout=10)
+            if raw_response.status_code == 200:
+                content_decoded = raw_response.text
             else:
-                # If target_ref was master and failed (e.g. file was deleted), try historical commits as fallback
-                if not is_historical:
-                    c_resp = s.get(
-                        f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/commits',
-                        params={'path': path, 'ref_name': 'master', 'per_page': 20},
-                        timeout=10
-                    )
-                    if c_resp.status_code == 200 and isinstance(c_resp.json(), list):
-                        for c in c_resp.json():
-                            cid = c.get('id')
-                            if not cid:
-                                continue
-                            test_r = s.get(raw_url, params={'ref': cid}, timeout=6)
-                            if test_r.status_code == 200 and test_r.text.strip():
-                                content_decoded = test_r.text
-                                last_commit_id = cid
-                                is_historical = True
-                                break
-                if not content_decoded:
-                    return jsonify({'success': False, 'message': 'Không tìm thấy nội dung file yaml ở gitlab'})
+                file_url = f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/files/{encoded_path}'
+                file_response = s.get(file_url, params={'ref': target_ref}, timeout=10)
+                if file_response.status_code == 200:
+                    file_data = file_response.json()
+                    if not file_data:
+                        return jsonify({'success': False, 'message': 'Không tìm thấy nội dung file yaml'})
+                    content_b64 = file_data.get('content', '')
+                    if not content_b64:
+                        return jsonify({'success': False, 'message': 'File yaml không có nội dung'})
+                    content_decoded = base64.b64decode(content_b64).decode('utf-8')
+                    file_name = file_data.get('file_name', file_name)
+                    last_commit_id = file_data.get('last_commit_id', last_commit_id)
+                else:
+                    # If target_ref was master and failed (e.g. file was deleted), try historical commits as fallback
+                    if not is_historical:
+                        c_resp = s.get(
+                            f'https://gitlabce.kenda.com.tw/api/v4/projects/{project_id}/repository/commits',
+                            params={'path': path, 'ref_name': 'master', 'per_page': 20},
+                            timeout=10
+                        )
+                        if c_resp.status_code == 200 and isinstance(c_resp.json(), list):
+                            for c in c_resp.json():
+                                cid = c.get('id')
+                                if not cid:
+                                    continue
+                                test_r = s.get(raw_url, params={'ref': cid}, timeout=6)
+                                if test_r.status_code == 200 and test_r.text.strip():
+                                    content_decoded = test_r.text
+                                    last_commit_id = cid
+                                    is_historical = True
+                                    break
+                    if not content_decoded:
+                        return jsonify({'success': False, 'message': 'Không tìm thấy nội dung file yaml ở gitlab'})
 
         # Detect product_type from YAML content if present
         actual_product_type = product_type
