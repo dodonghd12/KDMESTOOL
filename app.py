@@ -1038,7 +1038,7 @@ def fetch_mes_api_with_retry(method, url, **kwargs):
 
 
 # --- Core Application Constants & Helpers ---
-APP_VERSION = "2.4.99"
+APP_VERSION = "2.5.1"
 _SERVER_BOOT_TIME = int(time.time())
 
 def get_asset_version():

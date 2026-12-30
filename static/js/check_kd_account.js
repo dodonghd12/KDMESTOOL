@@ -640,7 +640,7 @@
                     (isHashed && ('sha-256'.includes(term) || 'tùy chỉnh'.includes(term))) ||
                     String(item.department_id || '').toLowerCase().includes(term) ||
                     roleNames.includes(term) ||
-                    item.currentRoles.some(r => String(r) === term)
+                    item.currentRoles.some(r => String(r) === term || `#${r}` === term)
                 );
             });
         }
@@ -951,7 +951,7 @@
                 });
 
                 const roleText = document.createElement('span');
-                roleText.textContent = getRoleName(roleId);
+                roleText.textContent = `#${roleId} ${getRoleName(roleId)}`;
 
                 badge.appendChild(btnRemove);
                 badge.appendChild(roleText);
