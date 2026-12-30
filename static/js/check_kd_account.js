@@ -456,13 +456,42 @@
         }
     }
 
-    function renderDepartmentDropdownItems() {
+    function selectDepartmentValue(val) {
+        const input = document.getElementById('departmentFilter');
+        const dropdown = document.getElementById('department-filter-dropdown');
+        selectedDepartmentFilter = val || '';
+        if (input) {
+            input.value = selectedDepartmentFilter;
+            const box = input.closest('.input-box');
+            if (box) {
+                box.classList.toggle('has-value', Boolean(selectedDepartmentFilter));
+            }
+            input.blur();
+        }
+        if (dropdown) dropdown.classList.remove('show');
+        applyClientFilter();
+    }
+
+    function renderDepartmentDropdownItems(filterTerm = '') {
         const dropdown = document.getElementById('department-filter-dropdown');
         const input = document.getElementById('departmentFilter');
         if (!dropdown || !input) return;
 
         dropdown.innerHTML = '';
-        const items = ['Tất cả bộ phận', ...availableDepartments];
+        const q = String(filterTerm || '').trim().toLowerCase();
+        const items = q
+            ? availableDepartments.filter(dept => dept.toLowerCase().includes(q))
+            : ['Tất cả bộ phận', ...availableDepartments];
+
+        if (items.length === 0) {
+            const emptyItem = document.createElement('div');
+            emptyItem.className = 'dropdown-item';
+            emptyItem.style.pointerEvents = 'none';
+            emptyItem.style.opacity = '0.6';
+            emptyItem.textContent = 'Không tìm thấy bộ phận';
+            dropdown.appendChild(emptyItem);
+            return;
+        }
 
         items.forEach(dept => {
             const item = document.createElement('div');
@@ -478,15 +507,7 @@
 
             item.addEventListener('mousedown', (e) => {
                 e.preventDefault();
-                selectedDepartmentFilter = item.dataset.value || '';
-                input.value = selectedDepartmentFilter;
-                const box = input.closest('.input-box');
-                if (box) {
-                    box.classList.toggle('has-value', Boolean(selectedDepartmentFilter));
-                }
-                dropdown.classList.remove('show');
-                input.blur();
-                applyClientFilter();
+                selectDepartmentValue(item.dataset.value || '');
             });
 
             dropdown.appendChild(item);
@@ -501,30 +522,68 @@
         input.disabled = true;
         input.setAttribute('disabled', '');
 
+        const openDropdown = () => {
+            if (input.disabled) return;
+            renderDepartmentDropdownItems('');
+            dropdown.classList.add('show');
+            window.scrollSelectedDropdownItemToTop?.(dropdown);
+        };
+
+        input.addEventListener('focus', openDropdown);
+
         input.addEventListener('click', (e) => {
             if (input.disabled) return;
             e.stopPropagation();
-            if (dropdown.classList.contains('show')) {
-                dropdown.classList.remove('show');
-                return;
+            if (!dropdown.classList.contains('show')) {
+                openDropdown();
             }
-            renderDepartmentDropdownItems();
-            dropdown.classList.add('show');
-            window.scrollSelectedDropdownItemToTop?.(dropdown);
         });
 
         input.addEventListener('input', () => {
-            selectedDepartmentFilter = input.value.trim();
+            if (input.disabled) return;
+            const typed = input.value.trim();
             const box = input.closest('.input-box');
             if (box) {
-                box.classList.toggle('has-value', Boolean(selectedDepartmentFilter));
+                box.classList.toggle('has-value', Boolean(typed));
             }
-            applyClientFilter();
+
+            renderDepartmentDropdownItems(typed);
+            dropdown.classList.add('show');
+
+            if (!typed) {
+                selectedDepartmentFilter = '';
+                applyClientFilter();
+            } else {
+                const exact = availableDepartments.find(d => d.toLowerCase() === typed.toLowerCase());
+                if (exact !== undefined) {
+                    selectedDepartmentFilter = exact;
+                    applyClientFilter();
+                }
+            }
+        });
+
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && dropdown.classList.contains('show')) {
+                const firstMatch = dropdown.querySelector('.dropdown-item[data-value]');
+                if (firstMatch) {
+                    e.preventDefault();
+                    selectDepartmentValue(firstMatch.dataset.value || '');
+                }
+            } else if (e.key === 'Escape') {
+                dropdown.classList.remove('show');
+                input.value = selectedDepartmentFilter;
+                input.closest('.input-box')?.classList.toggle('has-value', Boolean(selectedDepartmentFilter));
+                input.blur();
+            }
         });
 
         document.addEventListener('click', (e) => {
             if (!input.contains(e.target) && !dropdown.contains(e.target)) {
                 dropdown.classList.remove('show');
+                if (input.value.trim() !== selectedDepartmentFilter) {
+                    input.value = selectedDepartmentFilter;
+                    input.closest('.input-box')?.classList.toggle('has-value', Boolean(selectedDepartmentFilter));
+                }
             }
         });
     }
